@@ -273,7 +273,17 @@ _budjit_dns() {
   reply="$(_budjit_cf budjit-cf-record "zones/$zone/dns_records?name=$BUDJIT_HOST" 2>/dev/null)" || reply=""
   if [[ "$(json_get success false <<<"$reply")" != true ]]; then log_warn "Could not read the DNS records. $manual"; return 0; fi
   record="$(json_get result.0.id "" <<<"$reply")"
-  if [[ -n "$record" ]]; then log_ok "The record exists."; return 0; fi
+  if [[ -n "$record" ]]; then
+    # Left alone (it may be deliberate), but a record that does not lead to this
+    # nginx through Cloudflare shows up as a 525 or 522 in the browser.
+    local type content proxied
+    type="$(json_get result.0.type "" <<<"$reply")"
+    content="$(json_get result.0.content "" <<<"$reply")"
+    proxied="$(json_get result.0.proxied false <<<"$reply")"
+    if [[ "$type" == CNAME && "${content%.}" == "$BUDJIT_DOMAIN" && "$proxied" == true ]]; then log_ok "The record exists."
+    else log_warn "The record is $type $content (proxied: $proxied), not CNAME $BUDJIT_DOMAIN, proxied. If the site gives a 525 or 522, change it in Cloudflare."; fi
+    return 0
+  fi
   reply="$(_budjit_cf - "zones/$zone/dns_records" "{\"type\":\"CNAME\",\"name\":\"$BUDJIT_HOST\",\"content\":\"$BUDJIT_DOMAIN\",\"proxied\":true}")" || reply=""
   is_test && return 0
   if [[ "$(json_get success false <<<"$reply")" == true ]]; then log_ok "Created the record."
@@ -308,6 +318,14 @@ _budjit_nginx() {
   fi
   run -- systemctl reload nginx || return 1
   is_test && return 0
+  # The handshake comes before the country gate, so it works from this machine
+  # and is what Cloudflare reports as 525 when it fails.
+  local served; served="$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$BUDJIT_HOST" </dev/null 2>/dev/null \
+    | openssl x509 -noout -checkhost "$BUDJIT_HOST" 2>/dev/null)" || true
+  if [[ "$served" != *"does match"* ]]; then
+    STEP_FAIL_REASON="nginx on 127.0.0.1:443 does not complete a TLS handshake for $BUDJIT_HOST (see /var/log/nginx/error.log)"
+    return 1
+  fi
   local code; code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$BUDJIT_HOST:443:127.0.0.1" "$BUDJIT_PUBLIC_URL/" || true)"
   # 000 is normal: the country gate also drops this machine's own requests.
   [[ "$code" == 5* ]] && { STEP_FAIL_REASON="nginx answers $code for $BUDJIT_HOST"; return 1; }
