@@ -326,6 +326,13 @@ _budjit_nginx() {
     STEP_FAIL_REASON="nginx on 127.0.0.1:443 does not complete a TLS handshake for $BUDJIT_HOST (see /var/log/nginx/error.log)"
     return 1
   fi
+  # Like Cloudflare: a key share the server does not prefer (so it asks again
+  # with a HelloRetryRequest) and a cipher order unlike the server's.
+  if ! timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$BUDJIT_HOST" -tls1_3 -groups X448:X25519 \
+      -ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384 </dev/null 2>/dev/null | grep -q 'Cipher is [A-Za-z]'; then
+    STEP_FAIL_REASON="nginx fails the TLS handshake Cloudflare makes for $BUDJIT_HOST (a 525). Its ssl_* lines must match Apollo's server blocks"
+    return 1
+  fi
   local code; code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$BUDJIT_HOST:443:127.0.0.1" "$BUDJIT_PUBLIC_URL/" || true)"
   # 000 is normal: the country gate also drops this machine's own requests.
   [[ "$code" == 5* ]] && { STEP_FAIL_REASON="nginx answers $code for $BUDJIT_HOST"; return 1; }
