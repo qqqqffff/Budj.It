@@ -1,0 +1,286 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
+import { useEffect, useState } from 'react';
+import { api, ApiError, localDay, type AccountDetail as Detail, type Delta, type Liability, type PayoffComparison } from '../api';
+import { LineChart } from '../components/LineChart';
+import { ErrorNote, Fact, Notice, Section, Spinner } from '../components/ui';
+import { UpcomingList } from '../components/Upcoming';
+import { accountLabel, ago, day, money, months, percent, signed, words } from '../format';
+import { useAccounts } from './Accounts';
+
+const axis = (cents: number, compact: boolean) => compact
+  ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1 }).format(cents / 100)
+  : money(cents);
+
+export function AccountDetail() {
+  const { accountId } = useParams({ from: '/app/accounts/$accountId' });
+  const accounts = useAccounts();
+  const { data, error, refetch, dataUpdatedAt } = useQuery({
+    queryKey: ['account', accountId, localDay()],
+    queryFn: () => api<Detail>(`/accounts/${accountId}?today=${localDay()}`),
+  });
+  if (error && !data) return <ErrorNote error={error} retry={() => void refetch()} />;
+  if (!data) return <Spinner />;
+
+  const { account, deltas, month, history, liability, holdings, upcoming, refresh } = data;
+  const owed = account.category === 'installment' || account.category === 'credit';
+  const names = new Map((accounts.data ?? [account]).map((a) => [a.id, a]));
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-sm text-gray-500">{account.institution} · {words(account.subtype ?? account.type)}</p>
+          <h1 className="text-xl font-semibold">{accountLabel(account)}</h1>
+          <p className="mt-2 text-3xl font-semibold tracking-tight">{money(account.current_cents, account.currency)}{owed && <span className="ml-2 text-base font-normal text-gray-500">owed</span>}</p>
+          <p className="mt-1 text-sm text-gray-500">
+            {account.available_cents !== null && `${money(account.available_cents, account.currency)} available`}
+            {account.available_cents !== null && account.limit_cents !== null && ' · '}
+            {account.limit_cents !== null && `${money(account.limit_cents, account.currency)} limit`}
+          </p>
+        </div>
+        <RefreshButton key={accountId} accountId={accountId} cooldown={refresh.cooldown_seconds} since={dataUpdatedAt} refreshedAt={account.refreshed_at} />
+      </header>
+
+      {refresh.notices.length > 0 && <Notice>{account.institution} didn’t provide: {refresh.notices.join(', ')}.</Notice>}
+      {account.connection_status === 'login_required' && <Notice>This is the last saved data. Sign in to {account.institution} again from Banks to update it.</Notice>}
+
+      <dl className="card grid grid-cols-3 divide-x divide-gray-100">
+        {([['Since yesterday', deltas.day], ['Past 7 days', deltas.week], ['This month', deltas.month]] as const).map(([label, delta]) =>
+          <DeltaTile key={label} label={label} delta={delta} owed={owed} currency={account.currency} />)}
+      </dl>
+
+      {history.length > 1 && (
+        <div className="card p-5">
+          <LineChart title={owed ? 'Amount owed, daily' : 'Balance, daily'} format={axis} x={(i) => day(history[i]!.day)}
+            series={[{ label: owed ? 'Owed' : 'Balance', color: 'var(--series-1)', values: history.map((h) => h.current_cents) }]} />
+        </div>
+      )}
+
+      {liability && <LiabilitySection liability={liability} />}
+      {liability && liability.interest_rate !== null && (account.current_cents ?? 0) > 0 &&
+        <PayoffSection key={`${accountId}-payoff`} accountId={accountId} liability={liability} balance={account.current_cents!} />}
+
+      {upcoming.length > 0 && <Section title="Next two weeks"><UpcomingList items={upcoming} accounts={names} empty="" /></Section>}
+
+      {holdings.length > 0 && <Holdings holdings={holdings} />}
+
+      <Section title="This month’s transactions" aside={month.transactions.length > 0 && <>
+        <span className="amount text-gray-900">{money(month.money_in_cents)}</span> in · <span className="amount text-gray-900">{money(month.money_out_cents)}</span> out
+      </>}>
+        {month.transactions.length === 0
+          ? <p className="px-5 py-8 text-center text-sm text-gray-500">{account.type === 'loan' ? 'This lender doesn’t share individual transactions, or there are none this month.' : 'None so far this month.'}</p>
+          : <ul className="divide-y divide-gray-100">{month.transactions.map((t) => (
+            <li key={t.id} className="flex items-center gap-4 px-5 py-2.5">
+              <span className="w-12 shrink-0 text-xs text-gray-500">{day(t.date)}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm">{t.merchant_name ?? t.name}</span>
+                <span className="block text-xs text-gray-500">{t.category && words(t.category)}{t.pending && ' · Pending'}</span>
+              </span>
+              <span className={`amount shrink-0 text-sm ${t.amount_cents < 0 ? 'text-green-700' : ''}`}>{signed(0 - t.amount_cents, t.currency)}</span>
+            </li>))}
+          </ul>}
+      </Section>
+    </div>
+  );
+}
+
+/** The server enforces the 5 minutes; this only counts down what it reported. */
+function RefreshButton({ accountId, cooldown, since, refreshedAt }: { accountId: string; cooldown: number; since: number; refreshedAt: string | null }) {
+  const queries = useQueryClient();
+  const [now, setNow] = useState(Date.now());
+  const [blockedUntil, setBlockedUntil] = useState(0);
+  const refresh = useMutation({
+    mutationFn: () => api<Detail>(`/accounts/${accountId}/refresh?today=${localDay()}`, { method: 'POST' }),
+    onSuccess: (detail) => {
+      queries.setQueryData(['account', accountId, localDay()], detail);
+      void queries.invalidateQueries({ queryKey: ['overview'] });
+      void queries.invalidateQueries({ queryKey: ['accounts'] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.retryAfter) setBlockedUntil(Date.now() + err.retryAfter * 1000);
+      void queries.invalidateQueries({ queryKey: ['account', accountId] });
+    },
+    onSettled: () => setNow(Date.now()),
+  });
+  const until = Math.max(since + cooldown * 1000, blockedUntil);
+  const left = Math.max(0, Math.ceil((until - now) / 1000));
+  useEffect(() => {
+    if (left === 0) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [left === 0]);
+  useEffect(() => setNow(Date.now()), [since]);
+
+  return (
+    <div className="text-right">
+      <button className="btn-quiet" disabled={refresh.isPending || left > 0} onClick={() => refresh.mutate()}>
+        {refresh.isPending ? 'Refreshing…' : left > 0 ? `Refresh in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Refresh'}
+      </button>
+      <p className="mt-1 text-xs text-gray-500">Updated {ago(refreshedAt)}</p>
+      {refresh.error && !(refresh.error instanceof ApiError && refresh.error.status === 429) &&
+        <p role="alert" className="mt-1 max-w-56 text-xs text-red-700">{(refresh.error as Error).message}</p>}
+    </div>
+  );
+}
+
+function DeltaTile({ label, delta, owed, currency }: { label: string; delta: Delta | null; owed: boolean; currency: string }) {
+  const change = delta?.change_cents ?? 0;
+  const good = owed ? change < 0 : change > 0;
+  return (
+    <div className="px-5 py-4">
+      <dt className="text-xs text-gray-500">{label}</dt>
+      <dd className={`amount mt-1 text-base sm:text-lg ${change === 0 ? '' : good ? 'text-green-700' : 'text-red-700'}`}>
+        {delta ? <>{change !== 0 && <span aria-hidden>{change > 0 ? '▲ ' : '▼ '}</span>}{signed(change, currency)}</> : '—'}
+      </dd>
+      <dd className="text-xs text-gray-500">{!delta ? 'Not enough history yet' : delta.estimated ? 'From transactions' : ''}</dd>
+    </div>
+  );
+}
+
+/** Interest against principal, as one bar with both amounts written out. */
+function Split({ title, interest, principal, note }: { title: string; interest: number; principal: number; note?: string }) {
+  const share = (interest / (interest + principal || 1)) * 100;
+  return (
+    <div>
+      <p className="text-xs text-gray-500">{title}</p>
+      <div className="my-2 flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden>
+        {interest > 0 && <span style={{ width: `${share}%`, background: 'var(--series-2)' }} />}
+        {principal > 0 && <span className="flex-1" style={{ background: 'var(--series-1)' }} />}
+      </div>
+      <p className="flex flex-wrap justify-between gap-2 text-sm">
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: 'var(--series-2)' }} aria-hidden /><span className="amount">{money(interest)}</span> interest</span>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: 'var(--series-1)' }} aria-hidden /><span className="amount">{money(principal)}</span> principal</span>
+      </p>
+      {note && <p className="mt-1 text-xs text-gray-500">{note}</p>}
+    </div>
+  );
+}
+
+function LiabilitySection({ liability: l }: { liability: Liability }) {
+  const revolving = l.kind === 'credit' || l.kind === 'line_of_credit';
+  return (
+    <Section title={revolving ? 'Card details' : 'Loan details'}
+      aside={l.is_overdue ? <span className="font-medium text-red-700">⚠ Payment overdue</span> : l.status_text && words(l.status_text)}>
+      <div className="space-y-6 p-5">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
+          {l.next_payment_due_date && <Fact label={revolving ? 'Minimum due' : 'Next payment'} note={`Due ${day(l.next_payment_due_date, { month: 'long', day: 'numeric' })}`}>{money(l.next_payment_cents)}</Fact>}
+          {l.interest_rate !== null && <Fact label="Interest rate" note={l.interest_rate_type && words(l.interest_rate_type)}>{percent(l.interest_rate)}</Fact>}
+          {l.monthly_interest_cents !== null && <Fact label="Interest per month" note="At today’s balance">~{money(l.monthly_interest_cents)}</Fact>}
+          {revolving && l.last_statement_cents !== null && <Fact label="Last statement" note={l.last_statement_date && day(l.last_statement_date)}>{money(l.last_statement_cents)}</Fact>}
+          {l.last_payment_cents !== null && <Fact label="Last payment" note={l.last_payment_date && day(l.last_payment_date)}>{money(l.last_payment_cents)}</Fact>}
+          {l.past_due_cents ? <Fact label="Past due">{money(l.past_due_cents)}</Fact> : null}
+          {l.outstanding_interest_cents !== null && <Fact label="Unpaid interest">{money(l.outstanding_interest_cents)}</Fact>}
+          {l.origination_cents !== null && <Fact label="Original amount" note={l.origination_date && day(l.origination_date, { month: 'short', year: 'numeric' })}>{money(l.origination_cents)}</Fact>}
+          {l.payoff_date && <Fact label="Ends">{day(l.payoff_date, { month: 'short', year: 'numeric' })}</Fact>}
+          {l.plan_text && <Fact label="Plan">{words(l.plan_text)}</Fact>}
+        </dl>
+        <div className="grid gap-6 sm:grid-cols-2">
+          {l.next_payment_split && <Split title={`Next payment of ${money(l.next_payment_split.payment_cents)}`} interest={l.next_payment_split.interest_cents} principal={l.next_payment_split.principal_cents}
+            note={l.kind === 'mortgage' ? 'Estimated; escrow, if any, is counted as principal.' : 'Estimated from the rate and balance.'} />}
+          {l.ytd_interest_cents !== null && l.ytd_principal_cents !== null && <Split title="Paid this year" interest={l.ytd_interest_cents} principal={l.ytd_principal_cents} note="Reported by the lender." />}
+        </div>
+        {l.aprs.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="text-xs text-gray-500"><tr>
+                <th className="py-1.5 font-normal">Rate type</th><th className="py-1.5 text-right font-normal">APR</th>
+                <th className="py-1.5 text-right font-normal">Balance at this rate</th><th className="py-1.5 text-right font-normal">Interest charged</th>
+              </tr></thead>
+              <tbody>{l.aprs.map((a, i) => (
+                <tr key={i} className="border-t border-gray-100">
+                  <td className="py-1.5">{words(a.type)}</td><td className="amount py-1.5 text-right">{percent(a.rate)}</td>
+                  <td className="amount py-1.5 text-right">{money(a.balance_cents)}</td><td className="amount py-1.5 text-right">{money(a.interest_cents)}</td>
+                </tr>))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+function PayoffSection({ accountId, liability, balance }: { accountId: string; liability: Liability; balance: number }) {
+  // Start from a payment that makes progress even when the minimum doesn't.
+  const base = Math.max(liability.next_payment_cents ?? 0, (liability.monthly_interest_cents ?? 0) * 1.2, 2500);
+  const [text, setText] = useState(String(Math.ceil((base * 1.5) / 1000) * 10));
+  const cents = Math.round(Number(text) * 100);
+  const valid = Number.isFinite(cents) && cents > 0 && cents < 1e11;
+  const { data, error } = useQuery({
+    queryKey: ['payoff', accountId, balance, cents],
+    queryFn: () => api<PayoffComparison>(`/accounts/${accountId}/payoff?payment_cents=${cents}`),
+    enabled: valid,
+    placeholderData: keepPreviousData,
+  });
+  const now = data?.current;
+  const plan = data?.proposed;
+  const saved = now?.total_interest_cents != null && plan?.total_interest_cents != null ? now.total_interest_cents - plan.total_interest_cents : null;
+  const required = liability.kind === 'credit' || liability.kind === 'line_of_credit' ? 'minimum' : 'scheduled payment';
+
+  return (
+    <Section title="What a different payment does">
+      <div className="space-y-5 p-5">
+        <label className="flex flex-wrap items-center gap-3 text-sm">
+          If I pay
+          <span className="relative"><span className="absolute top-2 left-3 text-sm text-gray-500">$</span>
+            <input className="input w-32 pl-7 tabular-nums" type="number" min="1" step="10" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} /></span>
+          every month
+        </label>
+        {error && <ErrorNote error={error} />}
+        {plan && (plan.months === null
+          ? <Notice>{money(plan.payment_cents)} a month doesn’t pay this off: about {money(plan.interest_cents)} of it goes to interest.</Notice>
+          : <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs text-gray-500"><tr>
+                  <th className="py-1.5 font-normal">Monthly payment</th><th className="py-1.5 text-right font-normal">Paid off in</th>
+                  <th className="py-1.5 text-right font-normal">Total interest</th><th className="py-1.5 text-right font-normal">Next payment’s interest</th>
+                </tr></thead>
+                <tbody>{[now, plan].map((p, i) => p && (
+                  <tr key={i} className="border-t border-gray-100">
+                    <td className="py-1.5"><span className="amount">{money(p.payment_cents)}</span>{i === 0 && <span className="text-gray-500"> · {required}</span>}</td>
+                    <td className="amount py-1.5 text-right">{p.months === null ? 'Never' : months(p.months)}</td>
+                    <td className="amount py-1.5 text-right">{money(p.total_interest_cents)}</td>
+                    <td className="amount py-1.5 text-right">{money(p.interest_cents)}</td>
+                  </tr>))}
+                </tbody>
+              </table>
+            </div>
+            {saved !== null && saved !== 0 && <p className="text-sm font-medium">{saved > 0
+              ? `Saves ${money(saved)} in interest and ${months(now!.months! - plan.months)} compared with the ${required}.`
+              : `Costs ${money(-saved)} more in interest than the ${required}.`}</p>}
+            <LineChart title="Amount owed" format={axis} fromZero x={(i) => (i === 0 ? 'Today' : `In ${months(i)}`)}
+              series={[
+                ...(now?.months != null ? [{ label: words(required), color: 'var(--series-1)', values: now.balances }] : []),
+                { label: 'Your payment', color: 'var(--series-2)', values: plan.balances },
+              ]} />
+          </>)}
+        <p className="text-xs text-gray-500">Assumes the rate stays the same, no new charges, and a fixed payment. An estimate, not financial advice.</p>
+      </div>
+    </Section>
+  );
+}
+
+function Holdings({ holdings }: { holdings: Detail['holdings'] }) {
+  return (
+    <Section title="Holdings">
+      <div className="overflow-x-auto px-5 py-2">
+        <table className="w-full text-left text-sm">
+          <thead className="text-xs text-gray-500"><tr>
+            <th className="py-1.5 font-normal">Holding</th><th className="py-1.5 text-right font-normal">Shares</th>
+            <th className="py-1.5 text-right font-normal">Value</th><th className="py-1.5 text-right font-normal">Gain</th>
+          </tr></thead>
+          <tbody>{holdings.map((h) => (
+            <tr key={h.security_id} className="border-t border-gray-100">
+              <td className="py-2 pr-3"><span className="font-medium">{h.ticker ?? h.name}</span>{h.ticker && <span className="block text-xs text-gray-500">{h.name}</span>}</td>
+              <td className="py-2 text-right tabular-nums">{h.quantity.toLocaleString('en-US', { maximumFractionDigits: 4 })}</td>
+              <td className="amount py-2 text-right">{money(h.value_cents)}</td>
+              <td className="amount py-2 text-right">{h.cost_basis_cents === null ? '—' : signed(h.value_cents - h.cost_basis_cents)}</td>
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  );
+}
