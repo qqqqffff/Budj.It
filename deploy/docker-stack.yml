@@ -1,0 +1,49 @@
+# Budj.It's own Swarm stack. It joins Apollo SFS's overlay network to reach
+# db-app and keycloak; Apollo's stack files know nothing about it.
+# Deployed by: sudo ./deploy.sh subapp budjit deploy   (in the apollo-sfs repo)
+services:
+  budjit: # must stay unique on the shared network: never "api" or "frontend"
+    image: ${REGISTRY}/budjit:${BUDJIT_TAG}
+    environment:
+      DATABASE_URL: postgres://budjit_api:${BUDJIT_DB_PASSWORD_URL}@db-app:5432/budjit
+      PUBLIC_URL: ${BUDJIT_PUBLIC_URL}
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8180
+      KEYCLOAK_PUBLIC_URL: ${KEYCLOAK_PUBLIC_URL}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
+      KEYCLOAK_CLIENT_ID: budjit
+      KEYCLOAK_CLIENT_SECRET: ${BUDJIT_KEYCLOAK_SECRET}
+      REQUIRED_ROLE: ${BUDJIT_REQUIRED_ROLE}
+      TOKEN_ENCRYPTION_KEY: ${BUDJIT_TOKEN_KEY}
+      PLAID_CLIENT_ID: ${BUDJIT_PLAID_CLIENT_ID}
+      PLAID_SECRET: ${BUDJIT_PLAID_SECRET}
+      PLAID_ENV: ${BUDJIT_PLAID_ENV}
+      PLAID_LIVE_REFRESH: ${BUDJIT_PLAID_LIVE_REFRESH}
+    # Host mode, like the platform's services: host nginx is the only way in, so
+    # the firewall must keep 8090 off the internet.
+    ports:
+      - target: 8090
+        published: 8090
+        protocol: tcp
+        mode: host
+    networks: [apollo]
+    read_only: true
+    cap_drop: [ALL]
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.labels.apollo-manager == true]
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        order: stop-first # the host port allows one container at a time
+        failure_action: rollback
+        monitor: 45s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  apollo:
+    external: true
+    name: apollo-sfs_app-network

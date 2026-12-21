@@ -1,0 +1,7 @@
+# Only the two apps' sources belong in the build; secrets never do.
+*
+!web
+!server
+**/node_modules
+**/dist
+**/.env

@@ -1,0 +1,97 @@
+// Needs a disposable Postgres: TEST_DATABASE_URL must be a superuser URL, used to
+// apply the migrations. Integration suites are skipped when it is unset.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import pg from 'pg';
+import { createApp } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import { assertRlsEnforced, createPool } from '../src/db.js';
+import { GrantRejected, type Keycloak, type Tokens } from '../src/keycloak.js';
+import type { Plaid } from '../src/plaid/client.js';
+import { Worker } from '../src/plaid/worker.js';
+
+export const ADMIN_URL = process.env.TEST_DATABASE_URL;
+export const skip = !ADMIN_URL && 'TEST_DATABASE_URL not set';
+export const ALICE = '11111111-1111-4111-8111-111111111111';
+export const BOB = '22222222-2222-4222-8222-222222222222';
+export const ORIGIN = 'https://budjit.test';
+
+export async function startHarness(plaid: Plaid = {} as Plaid) {
+  const admin = new pg.Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  const dir = new URL('../db/migrations/', import.meta.url);
+  const files = readdirSync(dir).sort();
+  // Twice, because every deploy re-applies every file.
+  for (const file of [...files, ...files]) await admin.query(readFileSync(new URL(file, dir), 'utf8'));
+  await admin.query("ALTER ROLE budjit_api PASSWORD 'test'");
+  await admin.query('TRUNCATE budgets, goals, connections, sessions CASCADE');
+
+  const appUrl = new URL(ADMIN_URL!);
+  appUrl.username = 'budjit_api';
+  appUrl.password = 'test';
+  const db = createPool(appUrl.toString());
+  await assertRlsEnforced(db);
+
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), alg: 'RS256' }] });
+  const sign = (sub: string, claims = {}, aud = 'budjit') =>
+    new SignJWT({ typ: 'Bearer', preferred_username: 'alice', realm_access: { roles: ['admin'] }, ...claims })
+      .setProtectedHeader({ alg: 'RS256' }).setSubject(sub).setAudience(aud).setExpirationTime('5m').sign(privateKey);
+
+  // Like the real realm, each refresh token works exactly once.
+  const live = new Set<string>();
+  const issued = { count: 0, roles: ['admin'] };
+  const issue = async (): Promise<Tokens> => {
+    const refresh_token = randomUUID();
+    live.add(refresh_token);
+    return { access_token: await sign(ALICE, { realm_access: { roles: issued.roles } }), refresh_token, expires_in: 300, refresh_expires_in: 86400 };
+  };
+  const keycloak: Keycloak = {
+    password: async (_user, password) => {
+      if (password !== 'right') throw new GrantRejected();
+      return issue();
+    },
+    refresh: async (token) => {
+      issued.count++;
+      if (!live.delete(token)) throw new GrantRejected();
+      return issue();
+    },
+    code: async () => issue(),
+    logout: async (token) => void live.delete(token),
+    authorizeUrl: (provider, state) => `https://auth.test/${provider}?state=${state}`,
+  };
+
+  const config: Config = {
+    host: '127.0.0.1', port: 0, databaseUrl: '', publicUrl: ORIGIN,
+    keycloak: { internalUrl: '', publicUrl: '', realm: '', clientId: 'budjit', clientSecret: '' },
+    audiences: ['budjit'], requiredRole: 'admin', tokenKey: randomBytes(32),
+    plaid: { clientId: '', secret: '', env: 'sandbox', webhookUrl: `${ORIGIN}/hook`, liveRefresh: true },
+  };
+  const worker = new Worker({ config, db, plaid });
+  const server = createApp({ config, db, keys, keycloak, bank: { plaid, worker } }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+
+  async function call(user: string, method: string, path: string, body?: unknown, token?: string) {
+    const res = await fetch(url + path, {
+      method,
+      headers: { authorization: `Bearer ${token ?? (await sign(user))}`, 'content-type': 'application/json' },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
+  }
+
+  return {
+    admin, db, config, worker, url, sign, call, issued,
+    stop: async () => {
+      server.close();
+      await worker.stop();
+      await db.end();
+      await admin.end();
+    },
+  };
+}
+export type Harness = Awaited<ReturnType<typeof startHarness>>;

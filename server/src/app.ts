@@ -1,0 +1,115 @@
+import path from 'node:path';
+import express, { type Express, Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
+import type { JWTVerifyGetKey } from 'jose';
+import { createVerifier, requireAuth } from './auth.js';
+import type { Config } from './config.js';
+import type { Db } from './db.js';
+import { errorHandler, notFound } from './errors.js';
+import type { Keycloak } from './keycloak.js';
+import type { Plaid } from './plaid/client.js';
+import { webhookHandler } from './plaid/webhook.js';
+import type { Worker } from './plaid/worker.js';
+import { accountRoutes } from './routes/accounts.js';
+import { authRoutes } from './routes/auth.js';
+import { budgetRoutes } from './routes/budgets.js';
+import { connectionRoutes } from './routes/connections.js';
+import { goalRoutes } from './routes/goals.js';
+import { meRoutes } from './routes/me.js';
+import { overviewRoutes } from './routes/overview.js';
+import { Sessions } from './sessions.js';
+
+export interface AppDeps {
+  config: Config;
+  db: Db;
+  keys: JWTVerifyGetKey;
+  keycloak: Keycloak;
+  /** Undefined when Plaid is not configured. */
+  bank?: { plaid: Plaid; worker: Worker };
+}
+
+export function createApp({ config, db, keys, keycloak, bank }: AppDeps): Express {
+  const app = express();
+  app.set('trust proxy', 1); // one hop: host nginx
+  app.use(helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        // Plaid Link must load from Plaid's CDN and injects its own styles.
+        scriptSrc: ["'self'", 'https://cdn.plaid.com'],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        frameSrc: ['https://cdn.plaid.com'],
+        connectSrc: ["'self'", `https://${config.plaid?.env ?? 'production'}.plaid.com`],
+        imgSrc: ["'self'", 'data:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+    // Link opens some banks in a popup and needs to hear back from it.
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    strictTransportSecurity: false, // set by nginx, like the rest of apollo-sfs.com
+  }));
+
+  const verify = createVerifier(keys);
+  const sessions = new Sessions(config, db, keycloak, verify);
+  const authed = requireAuth(config, verify, sessions);
+  const api = Router();
+
+  api.get('/health', async (_req, res) => {
+    try {
+      await db.query('SELECT 1');
+      res.json({ status: 'ok' });
+    } catch {
+      res.status(503).json({ status: 'database unavailable' });
+    }
+  });
+
+  // Plaid has no session, and the signature covers the raw body.
+  if (bank) {
+    const limit = rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: false, legacyHeaders: false });
+    api.post('/webhooks/plaid', limit, express.raw({ type: () => true, limit: '64kb' }), webhookHandler(db, bank.plaid, bank.worker));
+  }
+
+  api.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
+  api.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  api.use(express.json({ limit: '32kb' }));
+  api.use('/auth', authRoutes(config, keycloak, sessions, verify, authed));
+
+  const refresh = bank && { config, db, ...bank };
+  api.use(authed);
+  api.use('/overview', overviewRoutes(db));
+  api.use('/accounts', accountRoutes(db, refresh));
+  api.use('/connections', connectionRoutes(db, refresh));
+  api.use('/budgets', budgetRoutes(db));
+  api.use('/goals', goalRoutes(db));
+  api.use('/me', meRoutes(db, config.tokenKey, bank?.plaid));
+  api.use(() => {
+    throw notFound();
+  });
+  app.use('/api/v1', api);
+  app.use('/api', () => {
+    throw notFound();
+  });
+
+  if (config.webDir) {
+    const root = path.resolve(config.webDir);
+    // Vite puts a content hash in every asset name; index.html must stay fresh.
+    app.use('/assets', express.static(path.join(root, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
+    app.use(express.static(root, { index: false }));
+    app.get('/{*path}', (_req, res) => {
+      res.set('Cache-Control', 'no-cache').sendFile(path.join(root, 'index.html'));
+    });
+  }
+  app.use(() => {
+    throw notFound();
+  });
+  app.use(errorHandler);
+  return app;
+}
