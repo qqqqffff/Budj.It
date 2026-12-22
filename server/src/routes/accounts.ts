@@ -58,7 +58,7 @@ export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router 
       await refreshConnection(refresh, req.userId, account.connection_id, { id: accountId, plaidId: account.plaid_account_id });
     } catch (err) {
       if (err instanceof ReconnectNeeded) throw new HttpError(409, 'your bank needs you to sign in again');
-      throw new HttpError(502, 'your bank could not be reached; the last saved data is unchanged');
+      throw new HttpError(424, 'your bank could not be reached; the last saved data is unchanged');
     }
     res.json(await withUser(db, req.userId, (c) => detail(c, accountId, today(req))));
   });

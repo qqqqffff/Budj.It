@@ -161,7 +161,7 @@ export async function removeConnection(
     const gone = ['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN'].includes(plaidErrorCode(err) ?? '');
     if (!gone) {
       console.error(`removing a Plaid item failed: ${describePlaidError(err)}`);
-      throw new HttpError(502, 'the connection could not be removed at Plaid; please try again');
+      throw new HttpError(424, 'the connection could not be removed at Plaid; please try again');
     }
   }
   await withUser(deps.db, userId, (c) => c.query('DELETE FROM connections WHERE id = $1', [connectionId]));
@@ -172,6 +172,6 @@ async function plaidCall<T>(call: () => Promise<T>): Promise<T> {
     return await call();
   } catch (err) {
     console.error(`Plaid request failed: ${describePlaidError(err)}`);
-    throw new HttpError(502, 'Plaid could not complete the request; please try again');
+    throw new HttpError(424, 'Plaid could not complete the request; please try again');
   }
 }

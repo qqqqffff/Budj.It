@@ -154,6 +154,12 @@ _budjit_env() {
       for name in "${add[@]}"; do printf '%s=%s\n' "$name" "$(_mgr_quote "${!name}")"; done
     } | write_file "$BUDJIT_ENV" 0600 "$REPO_OWNER:$REPO_GROUP" --env || return 1
   fi
+  # Plaid issues one secret per environment. In sandbox use BUDJIT_PLAID_SANDBOX_SECRET
+  # when it is set, so the production secret can stay in BUDJIT_PLAID_SECRET.
+  if [[ "$BUDJIT_PLAID_ENV" == sandbox && -n "${BUDJIT_PLAID_SANDBOX_SECRET:-}" ]]; then
+    redact_add "$BUDJIT_PLAID_SANDBOX_SECRET"
+    BUDJIT_PLAID_SECRET="$BUDJIT_PLAID_SANDBOX_SECRET"
+  fi
   BUDJIT_DB_PASSWORD_URL="$(printf '%s' "$BUDJIT_DB_PASSWORD" | python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')"
   export BUDJIT_DB_PASSWORD_URL BUDJIT_KEYCLOAK_SECRET BUDJIT_TOKEN_KEY BUDJIT_REQUIRED_ROLE \
     BUDJIT_PLAID_CLIENT_ID BUDJIT_PLAID_SECRET BUDJIT_PLAID_ENV BUDJIT_PLAID_LIVE_REFRESH HANDOFF_BUDJIT_SECRET
