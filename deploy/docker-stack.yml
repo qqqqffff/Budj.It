@@ -18,6 +18,11 @@ services:
       PLAID_SECRET: ${BUDJIT_PLAID_SECRET}
       PLAID_ENV: ${BUDJIT_PLAID_ENV}
       PLAID_LIVE_REFRESH: ${BUDJIT_PLAID_LIVE_REFRESH}
+      # Sign-in through Apollo's login page (auth_handoff.md). The redeem call
+      # stays on the overlay network; the secret is Apollo's HANDOFF_BUDJIT_SECRET.
+      APOLLO_LOGIN_URL: ${APOLLO_LOGIN_URL}
+      APOLLO_HANDOFF_URL: ${APOLLO_HANDOFF_URL}
+      HANDOFF_SECRET: ${HANDOFF_BUDJIT_SECRET}
     # Host mode, like the platform's services: host nginx is the only way in, so
     # the firewall must keep 8090 off the internet.
     ports:

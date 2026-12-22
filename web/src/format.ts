@@ -27,7 +27,10 @@ export function ago(iso: string | null): string {
   if (minutes < 1) return 'just now';
   if (minutes < 60) return `${minutes} min ago`;
   if (minutes < 24 * 60) return `${Math.round(minutes / 60)} hr ago`;
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  // Relative only within a week; then a full date (app_design_guidelines.md §5).
+  const days = Math.floor(minutes / (24 * 60));
+  if (days < 7) return days === 1 ? 'yesterday' : `${days} days ago`;
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 /** 'FOOD_AND_DRINK' or 'purchase_apr' as words. */

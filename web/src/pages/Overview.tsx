@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
 import { api, localDay, type Account, type Overview as Data, type UpcomingItem } from '../api';
-import { ErrorNote, Notice, Section, Spinner } from '../components/ui';
+import { ErrorNote, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
 import { UpcomingList } from '../components/Upcoming';
 import { accountLabel, ago, day, money } from '../format';
 
@@ -16,9 +17,10 @@ export const useOverview = () =>
 const sum = (items: UpcomingItem[]) => items.reduce((total, i) => total + (i.amount_cents ?? 0), 0);
 
 export function Overview() {
+  usePageTitle('Overview');
   const { data, error, refetch } = useOverview();
   if (error && !data) return <ErrorNote error={error} retry={() => void refetch()} />;
-  if (!data) return <Spinner />;
+  if (!data) return <PageSkeleton layout="overview" />;
   if (data.connections.length === 0) return <Welcome />;
 
   const accounts = new Map<string, Account>(data.categories.flatMap((c) => c.accounts).map((a) => [a.id, a]));
@@ -34,7 +36,7 @@ export function Overview() {
 
   return (
     <div className="space-y-6">
-      <h1 className="sr-only">Overview</h1>
+      <h1 className="page-title">Overview</h1>
       {broken.length > 0 && (
         <Notice>
           {broken.map((c) => c.institution_name).join(', ')} {broken.length === 1 ? 'needs' : 'need'} you to sign in again to stay up to date.{' '}
@@ -43,20 +45,15 @@ export function Overview() {
       )}
       {loading.length > 0 && <Notice>Loading {loading.map((c) => c.institution_name).join(', ')}. This can take a minute or two.</Notice>}
 
-      <section className="flex flex-wrap items-end justify-between gap-6">
-        <div>
-          <p className="text-sm text-gray-500">Net worth</p>
-          <p className="text-4xl font-semibold tracking-tight">{money(data.net_worth_cents)}</p>
-        </div>
-        <dl className="flex gap-8">
-          <div><dt className="text-sm text-gray-500">You have</dt><dd className="amount text-lg">{money(data.assets_cents)}</dd></div>
-          <div><dt className="text-sm text-gray-500">You owe</dt><dd className="amount text-lg">{money(data.debts_cents)}</dd></div>
-          <div><dt className="text-sm text-gray-500">Updated</dt><dd className="text-lg">{ago(oldest)}</dd></div>
-        </dl>
-      </section>
+      <dl className="card grid grid-cols-2 sm:grid-cols-4">
+        <Stat label="Net worth">{money(data.net_worth_cents)}</Stat>
+        <Stat label="You have">{money(data.assets_cents)}</Stat>
+        <Stat label="You owe">{money(data.debts_cents)}</Stat>
+        <Stat label="Updated" small>{ago(oldest)}</Stat>
+      </dl>
 
       <div>
-        <h2 className="mb-3 text-base font-semibold">Next two weeks <span className="font-normal text-gray-500">{day(data.upcoming.from)} – {day(data.upcoming.to)}</span></h2>
+        <h2 className="mb-3 text-base font-semibold text-gray-900">Next two weeks <span className="font-normal text-gray-500">{day(data.upcoming.from)} – {day(data.upcoming.to)}</span></h2>
         <div className="grid items-start gap-6 lg:grid-cols-2">
           <Section title="Going out" aside={<>
             <span className="amount text-gray-900">{money(sum(fromBank))}</span> from your bank
@@ -72,7 +69,7 @@ export function Overview() {
       </div>
 
       <div>
-        <h2 className="mb-3 text-base font-semibold">Accounts</h2>
+        <h2 className="mb-3 text-base font-semibold text-gray-900">Accounts</h2>
         <div className="grid items-start gap-6 md:grid-cols-2 xl:grid-cols-3">
           {data.categories.map((category) => (
             <Section key={category.key} title={category.label}
@@ -83,7 +80,7 @@ export function Overview() {
                   <li key={a.id}>
                     <Link to="/accounts/$accountId" params={{ accountId: a.id }} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-gray-50">
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">{accountLabel(a)}</span>
+                        <span className="block truncate text-sm font-medium text-gray-900">{accountLabel(a)}</span>
                         <span className="block truncate text-xs text-gray-500">{a.institution}</span>
                       </span>
                       <span className="amount shrink-0 text-sm">{money(a.current_cents, a.currency)}</span>
@@ -98,10 +95,20 @@ export function Overview() {
   );
 }
 
+/** §2 Big number: one figure and its label. */
+function Stat({ label, small = false, children }: { label: string; small?: boolean; children: ReactNode }) {
+  return (
+    <div className="px-5 py-4">
+      <dt className="text-xs text-gray-500">{label}</dt>
+      <dd className={`mt-2 leading-none text-gray-900 tabular-nums ${small ? 'pt-1.5 text-sm font-medium' : 'text-2xl font-bold'}`}>{children}</dd>
+    </div>
+  );
+}
+
 function Welcome() {
   return (
     <div className="card mx-auto mt-10 max-w-lg p-10 text-center">
-      <h1 className="text-xl font-semibold">Link your first bank</h1>
+      <h1 className="page-title">Link your first bank</h1>
       <p className="mt-2 mb-6 text-sm text-gray-600">
         Budj.It shows your balances, loans and cards in one place, with the bills and pay to expect over the next two weeks.
       </p>

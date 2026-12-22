@@ -3,7 +3,8 @@ import { useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, ApiError, localDay, type AccountDetail as Detail, type Delta, type Liability, type PayoffComparison } from '../api';
 import { LineChart } from '../components/LineChart';
-import { ErrorNote, Fact, Notice, Section, Spinner } from '../components/ui';
+import { MdWarningAmber } from 'react-icons/md';
+import { Badge, ErrorNote, Fact, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
 import { UpcomingList } from '../components/Upcoming';
 import { accountLabel, ago, day, money, months, percent, signed, words } from '../format';
 import { useAccounts } from './Accounts';
@@ -13,6 +14,8 @@ const axis = (cents: number, compact: boolean) => compact
   : money(cents);
 
 export function AccountDetail() {
+  // No account name in the tab: titles stay free of financial details (§1).
+  usePageTitle('Account');
   const { accountId } = useParams({ from: '/app/accounts/$accountId' });
   const accounts = useAccounts();
   const { data, error, refetch, dataUpdatedAt } = useQuery({
@@ -20,7 +23,7 @@ export function AccountDetail() {
     queryFn: () => api<Detail>(`/accounts/${accountId}?today=${localDay()}`),
   });
   if (error && !data) return <ErrorNote error={error} retry={() => void refetch()} />;
-  if (!data) return <Spinner />;
+  if (!data) return <PageSkeleton layout="detail" />;
 
   const { account, deltas, month, history, liability, holdings, upcoming, refresh } = data;
   const owed = account.category === 'installment' || account.category === 'credit';
@@ -31,9 +34,9 @@ export function AccountDetail() {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm text-gray-500">{account.institution} · {words(account.subtype ?? account.type)}</p>
-          <h1 className="text-xl font-semibold">{accountLabel(account)}</h1>
-          <p className="mt-2 text-3xl font-semibold tracking-tight">{money(account.current_cents, account.currency)}{owed && <span className="ml-2 text-base font-normal text-gray-500">owed</span>}</p>
-          <p className="mt-1 text-sm text-gray-500">
+          <h1 className="page-title">{accountLabel(account)}</h1>
+          <p className="mt-3 text-2xl leading-none font-bold text-gray-900 tabular-nums">{money(account.current_cents, account.currency)}{owed && <span className="ml-2 text-sm font-normal text-gray-500">owed</span>}</p>
+          <p className="mt-2 text-sm text-gray-500">
             {account.available_cents !== null && `${money(account.available_cents, account.currency)} available`}
             {account.available_cents !== null && account.limit_cents !== null && ' · '}
             {account.limit_cents !== null && `${money(account.limit_cents, account.currency)} limit`}
@@ -71,10 +74,10 @@ export function AccountDetail() {
         {month.transactions.length === 0
           ? <p className="px-5 py-8 text-center text-sm text-gray-500">{account.type === 'loan' ? 'This lender doesn’t share individual transactions, or there are none this month.' : 'None so far this month.'}</p>
           : <ul className="divide-y divide-gray-100">{month.transactions.map((t) => (
-            <li key={t.id} className="flex items-center gap-4 px-5 py-2.5">
+            <li key={t.id} className="flex items-center gap-4 px-5 py-3 hover:bg-gray-50">
               <span className="w-12 shrink-0 text-xs text-gray-500">{day(t.date)}</span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm">{t.merchant_name ?? t.name}</span>
+                <span className="block truncate text-sm text-gray-900">{t.merchant_name ?? t.name}</span>
                 <span className="block text-xs text-gray-500">{t.category && words(t.category)}{t.pending && ' · Pending'}</span>
               </span>
               <span className={`amount shrink-0 text-sm ${t.amount_cents < 0 ? 'text-green-700' : ''}`}>{signed(0 - t.amount_cents, t.currency)}</span>
@@ -114,7 +117,7 @@ function RefreshButton({ accountId, cooldown, since, refreshedAt }: { accountId:
 
   return (
     <div className="text-right">
-      <button className="btn-quiet" disabled={refresh.isPending || left > 0} onClick={() => refresh.mutate()}>
+      <button className="btn-secondary" disabled={refresh.isPending || left > 0} onClick={() => refresh.mutate()}>
         {refresh.isPending ? 'Refreshing…' : left > 0 ? `Refresh in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Refresh'}
       </button>
       <p className="mt-1 text-xs text-gray-500">Updated {ago(refreshedAt)}</p>
@@ -161,7 +164,7 @@ function LiabilitySection({ liability: l }: { liability: Liability }) {
   const revolving = l.kind === 'credit' || l.kind === 'line_of_credit';
   return (
     <Section title={revolving ? 'Card details' : 'Loan details'}
-      aside={l.is_overdue ? <span className="font-medium text-red-700">⚠ Payment overdue</span> : l.status_text && words(l.status_text)}>
+      aside={l.is_overdue ? <Badge tone="danger"><MdWarningAmber aria-hidden />Payment overdue</Badge> : l.status_text && words(l.status_text)}>
       <div className="space-y-6 p-5">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
           {l.next_payment_due_date && <Fact label={revolving ? 'Minimum due' : 'Next payment'} note={`Due ${day(l.next_payment_due_date, { month: 'long', day: 'numeric' })}`}>{money(l.next_payment_cents)}</Fact>}
@@ -183,14 +186,14 @@ function LiabilitySection({ liability: l }: { liability: Liability }) {
         {l.aprs.length > 0 && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-xs text-gray-500"><tr>
-                <th className="py-1.5 font-normal">Rate type</th><th className="py-1.5 text-right font-normal">APR</th>
-                <th className="py-1.5 text-right font-normal">Balance at this rate</th><th className="py-1.5 text-right font-normal">Interest charged</th>
+              <thead><tr>
+                <th className="th">Rate type</th><th className="th text-right">APR</th>
+                <th className="th text-right">Balance at this rate</th><th className="th text-right">Interest charged</th>
               </tr></thead>
-              <tbody>{l.aprs.map((a, i) => (
-                <tr key={i} className="border-t border-gray-100">
-                  <td className="py-1.5">{words(a.type)}</td><td className="amount py-1.5 text-right">{percent(a.rate)}</td>
-                  <td className="amount py-1.5 text-right">{money(a.balance_cents)}</td><td className="amount py-1.5 text-right">{money(a.interest_cents)}</td>
+              <tbody className="divide-y divide-gray-100 border-t border-gray-100">{l.aprs.map((a, i) => (
+                <tr key={i} className="hover:bg-gray-50">
+                  <td className="py-2">{words(a.type)}</td><td className="amount py-2 text-right">{percent(a.rate)}</td>
+                  <td className="amount py-2 text-right">{money(a.balance_cents)}</td><td className="amount py-2 text-right">{money(a.interest_cents)}</td>
                 </tr>))}
               </tbody>
             </table>
@@ -221,7 +224,7 @@ function PayoffSection({ accountId, liability, balance }: { accountId: string; l
   return (
     <Section title="What a different payment does">
       <div className="space-y-5 p-5">
-        <label className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex flex-wrap items-center gap-3 text-sm text-gray-700">
           If I pay
           <span className="relative"><span className="absolute top-2 left-3 text-sm text-gray-500">$</span>
             <input className="input w-32 pl-7 tabular-nums" type="number" min="1" step="10" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} /></span>
@@ -233,21 +236,21 @@ function PayoffSection({ accountId, liability, balance }: { accountId: string; l
           : <>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="text-xs text-gray-500"><tr>
-                  <th className="py-1.5 font-normal">Monthly payment</th><th className="py-1.5 text-right font-normal">Paid off in</th>
-                  <th className="py-1.5 text-right font-normal">Total interest</th><th className="py-1.5 text-right font-normal">Next payment’s interest</th>
+                <thead><tr>
+                  <th className="th">Monthly payment</th><th className="th text-right">Paid off in</th>
+                  <th className="th text-right">Total interest</th><th className="th text-right">Next payment’s interest</th>
                 </tr></thead>
-                <tbody>{[now, plan].map((p, i) => p && (
-                  <tr key={i} className="border-t border-gray-100">
-                    <td className="py-1.5"><span className="amount">{money(p.payment_cents)}</span>{i === 0 && <span className="text-gray-500"> · {required}</span>}</td>
-                    <td className="amount py-1.5 text-right">{p.months === null ? 'Never' : months(p.months)}</td>
-                    <td className="amount py-1.5 text-right">{money(p.total_interest_cents)}</td>
-                    <td className="amount py-1.5 text-right">{money(p.interest_cents)}</td>
+                <tbody className="divide-y divide-gray-100 border-t border-gray-100">{[now, plan].map((p, i) => p && (
+                  <tr key={i} className="hover:bg-gray-50">
+                    <td className="py-2"><span className="amount">{money(p.payment_cents)}</span>{i === 0 && <span className="text-gray-500"> · {required}</span>}</td>
+                    <td className="amount py-2 text-right">{p.months === null ? 'Never' : months(p.months)}</td>
+                    <td className="amount py-2 text-right">{money(p.total_interest_cents)}</td>
+                    <td className="amount py-2 text-right">{money(p.interest_cents)}</td>
                   </tr>))}
                 </tbody>
               </table>
             </div>
-            {saved !== null && saved !== 0 && <p className="text-sm font-medium">{saved > 0
+            {saved !== null && saved !== 0 && <p className="text-sm font-medium text-gray-900">{saved > 0
               ? `Saves ${money(saved)} in interest and ${months(now!.months! - plan.months)} compared with the ${required}.`
               : `Costs ${money(-saved)} more in interest than the ${required}.`}</p>}
             <LineChart title="Amount owed" format={axis} fromZero x={(i) => (i === 0 ? 'Today' : `In ${months(i)}`)}
@@ -267,13 +270,13 @@ function Holdings({ holdings }: { holdings: Detail['holdings'] }) {
     <Section title="Holdings">
       <div className="overflow-x-auto px-5 py-2">
         <table className="w-full text-left text-sm">
-          <thead className="text-xs text-gray-500"><tr>
-            <th className="py-1.5 font-normal">Holding</th><th className="py-1.5 text-right font-normal">Shares</th>
-            <th className="py-1.5 text-right font-normal">Value</th><th className="py-1.5 text-right font-normal">Gain</th>
+          <thead><tr>
+            <th className="th">Holding</th><th className="th text-right">Shares</th>
+            <th className="th text-right">Value</th><th className="th text-right">Gain</th>
           </tr></thead>
-          <tbody>{holdings.map((h) => (
-            <tr key={h.security_id} className="border-t border-gray-100">
-              <td className="py-2 pr-3"><span className="font-medium">{h.ticker ?? h.name}</span>{h.ticker && <span className="block text-xs text-gray-500">{h.name}</span>}</td>
+          <tbody className="divide-y divide-gray-100 border-t border-gray-100">{holdings.map((h) => (
+            <tr key={h.security_id} className="hover:bg-gray-50">
+              <td className="py-2 pr-3"><span className="font-medium text-gray-900">{h.ticker ?? h.name}</span>{h.ticker && <span className="block text-xs text-gray-500">{h.name}</span>}</td>
               <td className="py-2 text-right tabular-nums">{h.quantity.toLocaleString('en-US', { maximumFractionDigits: 4 })}</td>
               <td className="amount py-2 text-right">{money(h.value_cents)}</td>
               <td className="amount py-2 text-right">{h.cost_basis_cents === null ? '—' : signed(h.value_cents - h.cost_basis_cents)}</td>

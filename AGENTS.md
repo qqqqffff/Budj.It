@@ -1,0 +1,58 @@
+# Notes for agents working on Budj.It
+
+Budj.It is a sub-application of Apollo SFS: same accounts, same look, its own repository,
+database, Swarm stack and Keycloak client. Read [README.md](README.md) for how it runs and deploys.
+
+## Design: follow `app_design_guidelines.md`
+
+Every screen must follow [app_design_guidelines.md](app_design_guidelines.md), the platform's
+design contract extracted from Apollo SFS. A user moving between Apollo SFS and Budj.It should
+not notice a seam. In practice:
+
+- **Use the existing recipes, not new styles.** `web/src/index.css` defines the §3 class
+  recipes (`.card`, `.btn-primary`, `.btn-secondary`, `.btn-danger`, `.link`, `.input`,
+  `.label`, `.page-title`, `.amount`, `.th`); `web/src/components/ui.tsx` has the shared
+  pieces (`Section`, `Banner`/`Notice`/`ErrorNote`, `Badge`, `ConfirmModal`, `PageSkeleton`,
+  `usePageTitle`). Reach for these before writing classes by hand.
+- **Tailwind defaults only.** Blue (`blue-600`) is the only accent; green/amber/red only carry
+  meaning and always come with an icon, sign or words. No custom palette, no web fonts, no
+  dark mode in Budj.It alone. Chart colors come from the §2 categorical list (`--series-*`).
+- **Money** is `text-gray-900` with `tabular-nums`; only deltas and status get a color.
+  Negative amounts use a leading `−` and are not red by default.
+- **Chrome is shared, content is ours.** The navbar (`components/Navbar.tsx`) and the
+  application switcher (`components/AppsMenu.tsx`) mirror Apollo SFS's `_auth.tsx` and
+  `AppsMenu.tsx`. Keep `web/src/config/apps.ts` in sync with Apollo's
+  `frontend/src/config/apps.ts` (`SUB_APPS`), with Apollo SFS listed first.
+- **Patterns:** one page title per page and `<Page> · Budj.It` tab titles (never account
+  data); skeletons rather than spinners while loading; destructive actions behind
+  `ConfirmModal` naming the object; sentence case, "Sign in / Sign out"; icons from
+  `react-icons/md`; WCAG AA, visible focus, `aria-label` on icon-only buttons.
+- **Changing the system** (a token, a component recipe, the navbar) is a platform change:
+  it belongs in Apollo SFS's guidelines and frontend first, then here. Don't fork the look
+  in Budj.It.
+
+## Sign-in: Apollo SFS's login page, then back
+
+The website has no login screen of its own in production. A visitor without a session is sent
+to `https://apollo-sfs.com/login?return=…` and comes back with a one-time code that the server
+redeems with Apollo (see [auth_handoff.md](auth_handoff.md) for the contract). The pieces:
+`server/src/apollo.ts` (redeem), `server/src/routes/auth.ts` (`/auth/start`, `/auth/handoff`),
+`web/src/signin.ts` (where the website sends signed-out visitors). Keep the `state` check, never
+log codes, cookies or the handoff secret, and never show a Keycloak page. Budj.It's own password
+and social sign-in exist only for local development, when `APOLLO_*` / `HANDOFF_SECRET` are unset.
+
+## Boundaries with Apollo SFS
+
+- Never modify Apollo SFS's API (`/home/apollo/apollo-sfs/api`) for Budj.It. The apps stay
+  logically separate; integration goes through Budj.It's deploy scripts
+  (`deploy/apollo-subapp.sh`), which read what they need (such as `HANDOFF_BUDJIT_SECRET`) from
+  Apollo's `.env`.
+- Budj.It's stack shares Apollo's overlay network: address Apollo's services by their
+  fully-qualified names (`apollo-sfs_api`), and never name a Budj.It service `api` or `frontend`.
+
+## Checks before handing work back
+
+```bash
+cd server && npx tsc --noEmit -p tsconfig.test.json && TEST_DATABASE_URL=postgres://… npm test
+cd web && npm run build
+```

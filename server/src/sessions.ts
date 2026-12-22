@@ -47,6 +47,21 @@ export class Sessions {
     return who;
   }
 
+  /**
+   * A session for someone Apollo SFS signed in (see apollo.ts). It holds no
+   * Keycloak token, so it is never renewed: it ends after `seconds`, and the
+   * next visit is handed off again with fresh roles.
+   */
+  async createFromIdentity(res: Response, who: Identity, seconds: number): Promise<void> {
+    const token = randomToken();
+    await this.db.query(
+      `INSERT INTO sessions (token_hash, user_id, username, roles, refresh_token_enc, access_expires_at, expires_at)
+       VALUES ($1, $2, $3, $4, NULL, now() + make_interval(secs => $5), now() + make_interval(secs => $5))`,
+      [sha256(token), who.userId, who.username, who.roles, seconds],
+    );
+    res.cookie(cookieName(this.config), token, { ...this.cookieOptions(), maxAge: seconds * 1000 });
+  }
+
   /** The signed-in user, renewing with Keycloak when the access token has lapsed. */
   async resolve(req: Request): Promise<Identity | null> {
     const token = readCookie(req, cookieName(this.config));
@@ -79,6 +94,9 @@ export class Sessions {
       let who: Identity | null = null;
       if (row?.fresh) {
         who = identity(row);
+      } else if (row && !row.refresh_token_enc) {
+        // A handed-off session at its end: nothing to renew with.
+        await client.query('DELETE FROM sessions WHERE token_hash = $1', [hash]);
       } else if (row) {
         try {
           const refresh = open(this.config.tokenKey, row.refresh_token_enc, this.context(hash));
@@ -118,7 +136,7 @@ export class Sessions {
       'DELETE FROM sessions WHERE token_hash = $1 RETURNING refresh_token_enc',
       [hash],
     );
-    if (rows[0]) {
+    if (rows[0]?.refresh_token_enc) {
       const refresh = open(this.config.tokenKey, rows[0].refresh_token_enc, this.context(hash));
       await this.keycloak.logout(refresh).catch(() => {});
     }

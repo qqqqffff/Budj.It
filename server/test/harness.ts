@@ -5,7 +5,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
+import { type Handoff, HandoffRejected } from '../src/apollo.js';
 import { createApp } from '../src/app.js';
+import type { Identity } from '../src/auth.js';
 import type { Config } from '../src/config.js';
 import { assertRlsEnforced, createPool } from '../src/db.js';
 import { GrantRejected, type Keycloak, type Tokens } from '../src/keycloak.js';
@@ -18,7 +20,10 @@ export const ALICE = '11111111-1111-4111-8111-111111111111';
 export const BOB = '22222222-2222-4222-8222-222222222222';
 export const ORIGIN = 'https://budjit.test';
 
-export async function startHarness(plaid: Plaid = {} as Plaid) {
+export const APOLLO_LOGIN = 'https://apollo.test/login';
+
+/** `apollo`: sign in through a fake Apollo SFS handoff instead of Budj.It's own form. */
+export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo?: boolean } = {}) {
   const admin = new pg.Client({ connectionString: ADMIN_URL });
   await admin.connect();
   const dir = new URL('../db/migrations/', import.meta.url);
@@ -69,8 +74,22 @@ export async function startHarness(plaid: Plaid = {} as Plaid) {
     audiences: ['budjit'], requiredRole: 'admin', tokenKey: randomBytes(32),
     plaid: { clientId: '', secret: '', env: 'sandbox', webhookUrl: `${ORIGIN}/hook`, liveRefresh: true },
   };
+  // Like Apollo: each code is redeemable once.
+  const codes = new Map<string, Identity>();
+  let handoff: Handoff | undefined;
+  if (options.apollo) {
+    config.handoff = { loginUrl: APOLLO_LOGIN, redeemUrl: 'http://apollo.test/redeem', secret: 'x', sessionSeconds: 3600 };
+    handoff = {
+      redeem: async (code) => {
+        const who = codes.get(code);
+        if (!who) throw new HandoffRejected('unknown code');
+        codes.delete(code);
+        return who;
+      },
+    };
+  }
   const worker = new Worker({ config, db, plaid });
-  const server = createApp({ config, db, keys, keycloak, bank: { plaid, worker } }).listen(0, '127.0.0.1');
+  const server = createApp({ config, db, keys, keycloak, handoff, bank: { plaid, worker } }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
 
@@ -85,7 +104,7 @@ export async function startHarness(plaid: Plaid = {} as Plaid) {
   }
 
   return {
-    admin, db, config, worker, url, sign, call, issued,
+    admin, db, config, worker, url, sign, call, issued, codes,
     stop: async () => {
       server.close();
       await worker.stop();

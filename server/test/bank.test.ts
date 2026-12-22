@@ -281,6 +281,14 @@ describe('web sessions', { skip }, () => {
     h.issued.roles = ['admin'];
   });
 
+  test('without Apollo, the website signs in with its own form', async () => {
+    assert.deepEqual(await (await fetch(`${h.url}/auth/options`)).json(), { apollo: false });
+    const start = (next: string) => fetch(`${h.url}/auth/start?next=${encodeURIComponent(next)}`, { redirect: 'manual' });
+    assert.equal((await start('/')).headers.get('location'), '/login');
+    assert.equal((await start('/accounts')).headers.get('location'), '/login?next=%2Faccounts');
+    assert.equal((await start('//evil.com')).headers.get('location'), '/login');
+  });
+
   test('social sign-in checks state', async () => {
     const start = await fetch(`${h.url}/auth/social/google`, { redirect: 'manual' });
     const flow = start.headers.get('set-cookie')!.split(';')[0]!;

@@ -8,6 +8,18 @@ export interface PlaidConfig {
   liveRefresh: boolean;
 }
 
+/** Sign-in through Apollo SFS's login page (see auth_handoff.md). */
+export interface HandoffConfig {
+  /** Apollo's login page, e.g. https://apollo-sfs.com/login */
+  loginUrl: string;
+  /** Apollo's server-to-server redeem endpoint on the Swarm network. */
+  redeemUrl: string;
+  /** HANDOFF_BUDJIT_SECRET from Apollo's .env. */
+  secret: string;
+  /** How long a session made from a handoff lasts; roles are re-read at the next handoff. */
+  sessionSeconds: number;
+}
+
 export interface Config {
   host: string;
   port: number;
@@ -29,6 +41,11 @@ export interface Config {
   tokenKey: Buffer;
   /** Undefined disables bank linking; everything else keeps working. */
   plaid?: PlaidConfig;
+  /**
+   * Undefined in development: Budj.It then shows its own sign-in form. When set,
+   * Apollo's login page is the only way in for the website.
+   */
+  handoff?: HandoffConfig;
   /** Directory of the built web app; undefined in development (Vite serves it). */
   webDir?: string;
 }
@@ -62,7 +79,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requiredRole: env.REQUIRED_ROLE ?? 'admin',
     tokenKey,
     plaid: loadPlaid(env, publicUrl),
+    handoff: loadHandoff(env),
     webDir: env.WEB_DIR || undefined,
+  };
+}
+
+function loadHandoff(env: NodeJS.ProcessEnv): HandoffConfig | undefined {
+  const names = ['APOLLO_LOGIN_URL', 'APOLLO_HANDOFF_URL', 'HANDOFF_SECRET'] as const;
+  const set = names.filter((name) => env[name]);
+  if (set.length === 0) return undefined;
+  if (set.length !== names.length) throw new Error(`set all of ${names.join(', ')} or none of them`);
+  const url = (name: string) => {
+    const value = new URL(env[name]!);
+    if (value.protocol !== 'https:' && value.protocol !== 'http:') throw new Error(`${name} must be an http(s) URL`);
+    return value.toString();
+  };
+  return {
+    loginUrl: url('APOLLO_LOGIN_URL'),
+    redeemUrl: url('APOLLO_HANDOFF_URL'),
+    secret: env.HANDOFF_SECRET!,
+    sessionSeconds: 12 * 3600,
   };
 }
 

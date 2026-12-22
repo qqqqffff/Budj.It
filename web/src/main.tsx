@@ -1,21 +1,25 @@
-import { QueryCache, QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryCache, QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
-import { ErrorNote, Spinner } from './components/ui';
+import { Navbar, type Viewer } from './components/Navbar';
+import { ErrorNote, PageSkeleton } from './components/ui';
 import './index.css';
 import { AccountDetail } from './pages/AccountDetail';
 import { Accounts, ChooseAccount } from './pages/Accounts';
 import { Connections, PlaidReturn } from './pages/Connections';
-import { Login } from './pages/Login';
+import { Login, type LoginSearch } from './pages/Login';
 import { Overview } from './pages/Overview';
+import { signIn } from './signin';
+
+const signedOut = (err: unknown) => err instanceof ApiError && err.status === 401;
 
 const queries = new QueryClient({
   queryCache: new QueryCache({
-    // Any "signed out" answer sends the visitor to the login page.
+    // Any "signed out" answer goes to sign-in (Apollo SFS's login page) and back.
     onError: (err) => {
-      if (err instanceof ApiError && err.status === 401) void router.navigate({ to: '/login' });
+      if (signedOut(err)) signIn();
     },
   }),
   defaultOptions: {
@@ -28,43 +32,38 @@ const queries = new QueryClient({
 
 function Shell() {
   const client = useQueryClient();
-  const me = useQuery({ queryKey: ['me'], queryFn: () => api<{ username: string; bank_linking: boolean }>('/auth/me') });
-  if (me.error && !(me.error instanceof ApiError && me.error.status === 401)) {
-    return <main className="mx-auto max-w-lg p-10"><ErrorNote error={me.error} retry={() => void me.refetch()} /></main>;
+  const me = useQuery({ queryKey: ['me'], queryFn: () => api<Viewer & { bank_linking: boolean }>('/auth/me') });
+  const signOut = useMutation({
+    mutationFn: () => api('/auth/logout', { method: 'POST' }).catch(() => {}),
+    onSettled: async () => {
+      client.clear();
+      await router.navigate({ to: '/login', search: { signed_out: true } });
+    },
+  });
+  const main = 'mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8';
+  if (me.error && !signedOut(me.error)) {
+    return <main className={main}><ErrorNote error={me.error} retry={() => void me.refetch()} /></main>;
   }
-  if (!me.data) return <Spinner />;
-  const signOut = async () => {
-    await api('/auth/logout', { method: 'POST' }).catch(() => {});
-    client.clear();
-    await router.navigate({ to: '/login' });
-  };
-  const tab = 'rounded-lg px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100';
-  const active = { className: '!bg-blue-50 !text-blue-700 font-medium' };
+  // Signed out: the page is already on its way to sign-in.
+  if (!me.data) return <main className={main}><PageSkeleton /></main>;
   return (
-    <>
-      <header className="border-b border-gray-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
-          <Link to="/" className="flex items-center gap-2 font-semibold"><img src="/favicon.svg" alt="" className="h-6 w-6" />Budj.It</Link>
-          <nav aria-label="Main" className="flex gap-1">
-            <Link to="/" className={tab} activeProps={active} activeOptions={{ exact: true }}>Overview</Link>
-            <Link to="/accounts" className={tab} activeProps={active}>Accounts</Link>
-            <Link to="/connections" className={tab} activeProps={active}>Banks</Link>
-          </nav>
-          <div className="ml-auto flex items-center gap-3 text-sm text-gray-500">
-            <span className="hidden sm:inline">{me.data.username}</span>
-            <button onClick={() => void signOut()} className="hover:text-gray-900">Sign out</button>
-          </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-7xl px-4 py-6"><Outlet /></main>
-    </>
+    <div className="min-h-screen bg-gray-50">
+      <Navbar viewer={me.data} signingOut={signOut.isPending} onSignOut={() => signOut.mutate()} />
+      <main className={main}><Outlet /></main>
+    </div>
   );
 }
 
-const root = createRootRoute({ notFoundComponent: () => <p className="p-16 text-center text-sm text-gray-500">Page not found. <Link to="/" className="underline">Go to the overview</Link></p> });
+const root = createRootRoute({
+  notFoundComponent: () => <p className="p-16 text-center text-sm text-gray-500">Page not found. <Link to="/" className="link">Go to the overview</Link></p>,
+});
 const login = createRoute({
   getParentRoute: () => root, path: '/login', component: Login,
-  validateSearch: (s: Record<string, unknown>): { error?: string } => (typeof s.error === 'string' ? { error: s.error } : {}),
+  validateSearch: (s: Record<string, unknown>): LoginSearch => ({
+    ...(typeof s.error === 'string' ? { error: s.error } : {}),
+    ...(typeof s.next === 'string' ? { next: s.next } : {}),
+    ...(s.signed_out === true || s.signed_out === 'true' ? { signed_out: true } : {}),
+  }),
 });
 const app = createRoute({ getParentRoute: () => root, id: 'app', component: Shell });
 const overview = createRoute({ getParentRoute: () => app, path: '/', component: Overview });

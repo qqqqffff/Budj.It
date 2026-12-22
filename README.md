@@ -72,17 +72,27 @@ shows whether yours (MOHELA, AES, …) offers loan details before you link it.
 
 ## Access
 
-People sign in with their Apollo account. `BUDJIT_REQUIRED_ROLE` limits access to one realm role
-(`admin` by default); leave it empty to let everyone in. Two things Apollo does not pass on:
+People sign in on Apollo SFS's own login page: anyone opening Budj.It without a session is sent to
+`https://apollo-sfs.com/login?return=…` and comes straight back, without a password prompt while
+their Apollo session lasts ([auth_handoff.md](auth_handoff.md)). The deploy reads the shared
+`HANDOFF_BUDJIT_SECRET` from Apollo's `.env`, so run Apollo's `./deploy.sh update` first if it is
+missing. A Budj.It session lasts 12 hours; roles are read again at the next sign-in.
 
-- A **ban** in Apollo is enforced by Apollo's API, not by Keycloak, so a banned user can still sign
-  in here. Disable the user in Keycloak, or keep a required role.
-- **Deleting** an Apollo account leaves its data here until you run `purge-user`.
+`BUDJIT_REQUIRED_ROLE` limits access to one realm role (`admin` by default); leave it empty to let
+everyone in. Apollo does not hand off banned or suspended accounts to the website; the iOS app's
+tokens come from Keycloak, which does not know about bans, so disable such users in Keycloak or
+keep a required role. **Deleting** an Apollo account
+leaves its data here until you run `purge-user`.
+
+Signing out of Budj.It ends only Budj.It's session; Apollo's is separate.
 
 ## Develop
 
 Needs Node 22, Postgres 16, and a Keycloak client like the one `deploy/apollo-subapp.sh` creates,
-with `http://localhost:5173/api/v1/auth/callback` as redirect URI.
+with `http://localhost:5173/api/v1/auth/callback` as redirect URI. With `APOLLO_LOGIN_URL`,
+`APOLLO_HANDOFF_URL` and `HANDOFF_SECRET` unset, the website offers its own sign-in form instead of
+Apollo's login page. UI work follows [app_design_guidelines.md](app_design_guidelines.md); see
+[AGENTS.md](AGENTS.md).
 
 ```bash
 cd server && npm ci && cp .env.example .env      # fill it in, then apply db/migrations/*.sql in order

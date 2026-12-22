@@ -90,7 +90,7 @@ export function LineChart({ title, series, x, format, fromZero = false }: {
           })}
         </svg>
         {hover !== null && (
-          <div className="pointer-events-none absolute top-2 z-10 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs whitespace-nowrap shadow-md"
+          <div className="pointer-events-none absolute top-2 z-10 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs whitespace-nowrap shadow-lg"
             style={px(hover) > width / 2 ? { right: width - px(hover) + 10 } : { left: px(hover) + 10 }}>
             <p className="mb-1 text-gray-500">{x(hover)}</p>
             {series.map((s) => (
@@ -104,15 +104,15 @@ export function LineChart({ title, series, x, format, fromZero = false }: {
         )}
       </div>
       <details className="text-xs text-gray-600">
-        <summary className="w-fit cursor-pointer select-none hover:text-gray-900">Show as table</summary>
+        <summary className="link w-fit cursor-pointer select-none">Show as table</summary>
         <div className="mt-2 max-h-56 overflow-auto rounded-lg border border-gray-200">
           <table className="w-full text-left tabular-nums">
             <thead className="sticky top-0 bg-gray-50"><tr>
-              <th className="px-3 py-1.5 font-medium">When</th>
-              {series.map((s) => <th key={s.label} className="px-3 py-1.5 text-right font-medium">{s.label}</th>)}
+              <th className="th px-3">When</th>
+              {series.map((s) => <th key={s.label} className="th px-3 text-right">{s.label}</th>)}
             </tr></thead>
-            <tbody>{rows.map((i) => (
-              <tr key={i} className="border-t border-gray-100">
+            <tbody className="divide-y divide-gray-100">{rows.map((i) => (
+              <tr key={i} className="hover:bg-gray-50">
                 <td className="px-3 py-1">{x(i)}</td>
                 {series.map((s) => <td key={s.label} className="px-3 py-1 text-right">{format(s.values[i] ?? s.values.at(-1)!, false)}</td>)}
               </tr>

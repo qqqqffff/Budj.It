@@ -3,7 +3,8 @@ import { useNavigate } from '@tanstack/react-router';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { usePlaidLink } from 'react-plaid-link';
 import { api, ApiError, type Connection, type Institution } from '../api';
-import { ErrorNote, Notice, Section, Spinner } from '../components/ui';
+import { MdWarningAmber } from 'react-icons/md';
+import { Badge, ConfirmModal, ErrorNote, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
 import { accountLabel, ago } from '../format';
 
 /** One run of Plaid Link. Saved because some banks send the browser away and back. */
@@ -51,8 +52,10 @@ function PlaidLink({ run, returned = false, onClose }: { run: LinkRun; returned?
 }
 
 export function Connections() {
+  usePageTitle('Banks');
   const queries = useQueryClient();
   const [run, setRun] = useState<LinkRun | null>(null);
+  const [removing, setRemoving] = useState<Connection | null>(null);
   const [linkError, setLinkError] = useState<unknown>(null);
   const { data, error, refetch } = useQuery({
     queryKey: ['connections'],
@@ -73,8 +76,15 @@ export function Connections() {
   });
   const remove = useMutation({
     mutationFn: (id: string) => api(`/connections/${id}`, { method: 'DELETE' }),
-    onSuccess: () => queries.invalidateQueries(),
+    onSuccess: async () => {
+      setRemoving(null);
+      await queries.invalidateQueries();
+    },
   });
+  const closeRemove = useCallback(() => {
+    setRemoving(null);
+    remove.reset();
+  }, [remove.reset]);
   const close = useCallback((err?: unknown) => {
     save(null);
     setRun(null);
@@ -84,7 +94,7 @@ export function Connections() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <h1 className="text-xl font-semibold">Banks</h1>
+      <h1 className="page-title">Banks</h1>
       {run && <PlaidLink run={run} onClose={close} />}
       {linkError ? <ErrorNote error={linkError} /> : null}
 
@@ -96,8 +106,8 @@ export function Connections() {
             ['brokerage', 'Brokerage', 'Investment and retirement accounts'],
           ] as const).map(([kind, title, text]) => (
             <button key={kind} disabled={busy} onClick={() => start.mutate({ kind })}
-              className="rounded-lg border border-gray-200 p-4 text-left transition-colors hover:border-blue-500 hover:bg-blue-50 disabled:opacity-50">
-              <span className="block text-sm font-semibold">+ {title}</span>
+              className="cursor-pointer rounded-lg border border-gray-200 p-4 text-left transition-colors hover:border-blue-500 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50">
+              <span className="block text-sm font-semibold text-gray-900">+ {title}</span>
               <span className="mt-1 block text-xs text-gray-500">{text}</span>
             </button>
           ))}
@@ -108,7 +118,7 @@ export function Connections() {
         </p>
       </Section>
 
-      {error && !data ? <ErrorNote error={error} retry={() => void refetch()} /> : !data ? <Spinner /> : data.length === 0
+      {error && !data ? <ErrorNote error={error} retry={() => void refetch()} /> : !data ? <PageSkeleton /> : data.length === 0
         ? <p className="py-8 text-center text-sm text-gray-500">Nothing linked yet.</p>
         : data.map((c) => (
           <Section key={c.id} title={c.institution_name} aside={<Status connection={c} />}>
@@ -118,27 +128,31 @@ export function Connections() {
               {c.status === 'error' && <Notice>The last update failed. Budj.It will try again automatically.</Notice>}
               {c.notices.length > 0 && <p className="text-sm text-gray-600">Not provided by this institution: {c.notices.join(', ')}.</p>}
               <ul className="flex flex-wrap gap-2 empty:hidden">
-                {c.accounts.map((a) => <li key={a.id} className="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-700">{accountLabel(a)}</li>)}
+                {c.accounts.map((a) => <li key={a.id}><Badge>{accountLabel(a)}</Badge></li>)}
               </ul>
               <div className="flex flex-wrap gap-2">
                 {c.status !== 'ok' && c.status !== 'error' &&
                   <button className="btn-primary" disabled={busy} onClick={() => start.mutate({ connection_id: c.id, choose_accounts: false })}>Sign in again</button>}
-                <button className="btn-quiet" disabled={busy} onClick={() => start.mutate({ connection_id: c.id, choose_accounts: true })}>Choose accounts</button>
-                <button className="btn-quiet !text-red-700" disabled={remove.isPending} onClick={() => {
-                  if (confirm(`Remove ${c.institution_name}? Its accounts, balances and transactions will be deleted from Budj.It.`)) remove.mutate(c.id);
-                }}>Remove</button>
+                <button className="btn-secondary" disabled={busy} onClick={() => start.mutate({ connection_id: c.id, choose_accounts: true })}>Choose accounts</button>
+                <button className="btn-secondary !text-red-600" onClick={() => setRemoving(c)}>Remove</button>
               </div>
-              {remove.error && remove.variables === c.id && <ErrorNote error={remove.error} />}
             </div>
           </Section>
         ))}
+      {removing && (
+        <ConfirmModal title={`Remove ${removing.institution_name}?`} action="Remove" pendingAction="Removing…"
+          pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(removing.id)} onClose={closeRemove}>
+          Budj.It stops updating from {removing.institution_name} and deletes its accounts, balances and transactions here.
+          Nothing changes at the bank, and you can link it again later.
+        </ConfirmModal>
+      )}
     </div>
   );
 }
 
 function Status({ connection: c }: { connection: Connection }) {
-  if (c.status === 'login_required') return <span className="font-medium text-red-700">⚠ Sign-in needed</span>;
-  if (c.status === 'pending_disconnect') return <span className="font-medium text-amber-800">⚠ Expiring soon</span>;
+  if (c.status === 'login_required') return <Badge tone="danger"><MdWarningAmber aria-hidden />Sign-in needed</Badge>;
+  if (c.status === 'pending_disconnect') return <Badge tone="warning"><MdWarningAmber aria-hidden />Expiring soon</Badge>;
   if (!c.refreshed_at) return <>Loading…</>;
   return <>Updated {ago(c.refreshed_at)}</>;
 }
@@ -160,18 +174,18 @@ function Coverage() {
   return (
     <div className="border-t border-gray-100 p-5">
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
-        <label className="flex min-w-48 flex-1 flex-col gap-1 text-sm font-medium text-gray-700">
+        <label className="label min-w-48 flex-1">
           Check what an institution supports
           <input className="input font-normal" placeholder="e.g. MOHELA" value={text} onChange={(e) => setText(e.target.value)} />
         </label>
-        <button className="btn-quiet" disabled={text.trim().length < 2 || isFetching}>{isFetching ? 'Checking…' : 'Check'}</button>
+        <button className="btn-secondary" disabled={text.trim().length < 2 || isFetching}>{isFetching ? 'Checking…' : 'Check'}</button>
       </form>
       {error && <div className="mt-3"><ErrorNote error={error} /></div>}
       {data && (data.length === 0
         ? <p className="mt-3 text-sm text-gray-600">Plaid has no institution matching “{query}”.</p>
         : <ul className="mt-3 divide-y divide-gray-100 text-sm">{data.map((i) => (
           <li key={i.id} className="flex flex-wrap justify-between gap-x-4 py-2">
-            <span className="font-medium">{i.name}</span>
+            <span className="font-medium text-gray-900">{i.name}</span>
             <span className="text-gray-600">{[i.transactions && 'Transactions', i.liabilities && 'Loan and card details', i.investments && 'Investments'].filter(Boolean).join(' · ') || 'Balances only'}</span>
           </li>))}
         </ul>)}
@@ -197,5 +211,10 @@ export function PlaidReturn() {
       </div>
     );
   }
-  return <><Spinner label="Finishing with your bank…" /><PlaidLink run={run} returned onClose={close} /></>;
+  return (
+    <>
+      <p role="status" className="py-16 text-center text-sm text-gray-500">Finishing with your bank…</p>
+      <PlaidLink run={run} returned onClose={close} />
+    </>
+  );
 }

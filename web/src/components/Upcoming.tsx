@@ -1,10 +1,12 @@
 import { Link } from '@tanstack/react-router';
+import { MdCheck, MdWarningAmber } from 'react-icons/md';
 import type { Account, UpcomingItem } from '../api';
+import { Badge } from './ui';
 import { accountLabel, day, money } from '../format';
 
 function AccountLink({ account, label }: { account: Account | undefined; label?: string }) {
   if (!account) return null;
-  return <Link to="/accounts/$accountId" params={{ accountId: account.id }} className="text-gray-700 hover:text-blue-700 hover:underline">{label ?? accountLabel(account)}</Link>;
+  return <Link to="/accounts/$accountId" params={{ accountId: account.id }} className="text-gray-600 hover:text-blue-600">{label ?? accountLabel(account)}</Link>;
 }
 
 function Where({ item, accounts }: { item: UpcomingItem; accounts: Map<string, Account> }) {
@@ -30,15 +32,15 @@ export function UpcomingList({ items, accounts, empty }: { items: UpcomingItem[]
         <li key={i} className="flex items-start gap-4 px-5 py-3">
           <div className="w-12 shrink-0 text-center">
             <p className="text-xs text-gray-500">{day(item.date, { weekday: 'short' })}</p>
-            <p className="text-sm font-medium">{day(item.date)}</p>
+            <p className="text-sm font-medium text-gray-900">{day(item.date)}</p>
           </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{item.name}</p>
+            <p className="truncate text-sm font-medium text-gray-900">{item.name}</p>
             <p className="text-xs text-gray-500"><Where item={item} accounts={accounts} /></p>
-            <p className="mt-1 flex flex-wrap gap-1.5 text-xs">
-              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">{TYPE[item.kind]}</span>
-              {item.overdue && <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700">⚠ Overdue</span>}
-              {item.paid && <span className="rounded bg-green-50 px-1.5 py-0.5 font-medium text-green-800">✓ Minimum paid</span>}
+            <p className="mt-1.5 flex flex-wrap gap-1.5">
+              <Badge>{TYPE[item.kind]}</Badge>
+              {item.overdue && <Badge tone="danger"><MdWarningAmber aria-hidden />Overdue</Badge>}
+              {item.paid && <Badge tone="success"><MdCheck aria-hidden />Minimum paid</Badge>}
             </p>
           </div>
           <div className="shrink-0 text-right">

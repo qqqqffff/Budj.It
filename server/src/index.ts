@@ -1,4 +1,5 @@
 import { createRemoteJWKSet } from 'jose';
+import { createHandoff } from './apollo.js';
 import { type AppDeps, createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { assertRlsEnforced, createPool } from './db.js';
@@ -23,9 +24,10 @@ const app = createApp({
   config, db, bank,
   keys: createRemoteJWKSet(new URL(jwksUrl(config.keycloak))),
   keycloak: createKeycloak(config),
+  handoff: config.handoff && createHandoff(config.handoff),
 });
 const server = app.listen(config.port, config.host, () => {
-  console.log(`budjit listening on ${config.host}:${config.port} (Plaid: ${config.plaid?.env ?? 'off'})`);
+  console.log(`budjit listening on ${config.host}:${config.port} (Plaid: ${config.plaid?.env ?? 'off'}, sign-in: ${config.handoff ? 'Apollo SFS' : 'local'})`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

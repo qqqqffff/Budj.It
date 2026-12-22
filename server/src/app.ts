@@ -1,5 +1,6 @@
 import path from 'node:path';
 import express, { type Express, Router } from 'express';
+import type { Handoff } from './apollo.js';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import type { JWTVerifyGetKey } from 'jose';
@@ -25,11 +26,13 @@ export interface AppDeps {
   db: Db;
   keys: JWTVerifyGetKey;
   keycloak: Keycloak;
+  /** Sign-in through Apollo's login page; undefined when config.handoff is. */
+  handoff?: Handoff;
   /** Undefined when Plaid is not configured. */
   bank?: { plaid: Plaid; worker: Worker };
 }
 
-export function createApp({ config, db, keys, keycloak, bank }: AppDeps): Express {
+export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps): Express {
   const app = express();
   app.set('trust proxy', 1); // one hop: host nginx
   app.use(helmet({
@@ -80,7 +83,7 @@ export function createApp({ config, db, keys, keycloak, bank }: AppDeps): Expres
     next();
   });
   api.use(express.json({ limit: '32kb' }));
-  api.use('/auth', authRoutes(config, keycloak, sessions, verify, authed));
+  api.use('/auth', authRoutes(config, keycloak, sessions, verify, authed, handoff));
 
   const refresh = bank && { config, db, ...bank };
   api.use(authed);

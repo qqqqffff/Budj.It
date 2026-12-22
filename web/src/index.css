@@ -1,20 +1,39 @@
 @import 'tailwindcss';
 
+/* Tailwind's default theme, as in Apollo SFS: see app_design_guidelines.md §2. */
 :root {
-  --series-1: #257de0;
-  --series-2: #f47230;
+  /* Chart categorical colors, in order (§2 Color). */
+  --series-1: #2563eb; /* blue-600 */
+  --series-2: #0891b2; /* cyan-600 */
 }
 body {
-  @apply bg-gray-50 text-gray-900;
+  @apply bg-gray-50 text-sm text-gray-700;
 }
-button:not(:disabled) {
-  cursor: pointer;
+:focus-visible {
+  outline: 2px solid var(--color-blue-500);
+  outline-offset: 2px;
 }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+  }
+}
+
+/* Class recipes from §3, so every page matches Apollo SFS. */
 @layer components {
-  .card { @apply rounded-xl border border-gray-200 bg-white shadow-sm; }
-  .btn-primary, .btn-quiet { @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50; }
+  .card { @apply rounded-xl border border-gray-200 bg-white; }
+  .page-title { @apply text-xl font-bold text-gray-900 sm:text-2xl; }
+  .btn-primary, .btn-secondary, .btn-danger {
+    @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
   .btn-primary { @apply bg-blue-600 text-white hover:bg-blue-700; }
-  .btn-quiet { @apply border border-gray-200 bg-white text-gray-700 hover:bg-gray-50; }
-  .input { @apply rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500 focus:outline-none; }
-  .amount { @apply font-medium tabular-nums; }
+  .btn-secondary { @apply border border-gray-300 bg-white text-gray-700 hover:bg-gray-50; }
+  .btn-danger { @apply bg-red-600 text-white hover:bg-red-700; }
+  .link { @apply text-blue-600 hover:text-blue-700; }
+  .input { @apply w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:outline-none; }
+  .label { @apply flex flex-col gap-1 text-sm font-medium text-gray-700; }
+  /* Money is gray-900; only deltas and status get a color (§2 Finance values). */
+  .amount { @apply font-medium text-gray-900 tabular-nums; }
+  .th { @apply py-2 text-xs font-semibold tracking-wide text-gray-500 uppercase; }
 }
