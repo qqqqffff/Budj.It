@@ -1,12 +1,13 @@
+import pg from 'pg';
 import { Configuration, CountryCode, PlaidApi, PlaidEnvironments, Products } from 'plaid/legacy';
 import type { PlaidConfig } from '../config.js';
 
 /** The Plaid calls we use; tests substitute a fake. */
 export type Plaid = Pick<
   PlaidApi,
-  | 'linkTokenCreate' | 'itemPublicTokenExchange' | 'itemRemove'
+  | 'linkTokenCreate' | 'itemPublicTokenExchange' | 'itemGet' | 'itemRemove' | 'itemAccessTokenInvalidate'
   | 'accountsGet' | 'accountsBalanceGet' | 'liabilitiesGet' | 'investmentsHoldingsGet'
-  | 'transactionsSync' | 'transactionsRecurringGet' | 'transactionsRefresh'
+  | 'transactionsGet' | 'transactionsRecurringGet' | 'transactionsRefresh'
   | 'institutionsSearch' | 'webhookVerificationKeyGet'
 >;
 
@@ -27,10 +28,18 @@ export function plaidErrorCode(err: unknown): string | undefined {
   return (err as { response?: { data?: { error_code?: string } } })?.response?.data?.error_code;
 }
 
-/** Safe to log: the raw error holds our secret and the access token in its request config. */
+/** The user withdrew access at Plaid or the bank. ITEM_NOT_FOUND is what the Plaid Portal's removal leaves. */
+export const accessWithdrawn = (code: string | undefined): boolean =>
+  code === 'USER_PERMISSION_REVOKED' || code === 'ITEM_NOT_FOUND';
+
+/**
+ * Safe to log: the raw error holds our secret and the access token in its
+ * request config, and a Postgres message can quote the value it refused.
+ */
 export function describePlaidError(err: unknown): string {
   const data = (err as { response?: { data?: { error_code?: string; request_id?: string } } })?.response?.data;
   if (data?.error_code) return `${data.error_code} (request ${data.request_id ?? '?'})`;
+  if (err instanceof pg.DatabaseError) return `database error ${err.code} (${err.table ?? '?'}, ${err.constraint ?? '?'})`;
   return (err as Error)?.message ?? 'unknown error';
 }
 
@@ -53,6 +62,9 @@ export const LINK_KINDS: Record<LinkKind, ProductLists> = {
   },
 };
 
-/** Fixed for an Item's lifetime once linked, so take Plaid's maximum. */
-export const HISTORY_DAYS = 730;
+/**
+ * How much Plaid collects when a bank is linked. It cannot be raised later, so it
+ * is the most Budj.It ever keeps; only 90 days are fetched until someone asks for more.
+ */
+export const HISTORY_DAYS = 365;
 export const COUNTRIES = [CountryCode.Us];

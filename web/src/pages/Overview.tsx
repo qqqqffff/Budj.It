@@ -5,13 +5,12 @@ import { api, localDay, type Account, type Overview as Data, type UpcomingItem }
 import { ErrorNote, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
 import { UpcomingList } from '../components/Upcoming';
 import { accountLabel, ago, day, money } from '../format';
+import { useUpdating } from '../updates';
 
-export const useOverview = () =>
+const useOverview = () =>
   useQuery({
     queryKey: ['overview', localDay()],
     queryFn: () => api<Data>(`/overview?today=${localDay()}`),
-    // A bank linked moments ago is still loading.
-    refetchInterval: (q) => (q.state.data?.connections.some((c) => !c.refreshed_at && c.status === 'ok') ? 3000 : false),
   });
 
 const sum = (items: UpcomingItem[]) => items.reduce((total, i) => total + (i.amount_cents ?? 0), 0);
@@ -19,6 +18,7 @@ const sum = (items: UpcomingItem[]) => items.reduce((total, i) => total + (i.amo
 export function Overview() {
   usePageTitle('Overview');
   const { data, error, refetch } = useOverview();
+  const updating = useUpdating();
   if (error && !data) return <ErrorNote error={error} retry={() => void refetch()} />;
   if (!data) return <PageSkeleton layout="overview" />;
   if (data.connections.length === 0) return <Welcome />;
@@ -31,8 +31,9 @@ export function Overview() {
   const onCards = unpaid.filter((i) => i.kind === 'bill' && accounts.get(i.account_id ?? '')?.category === 'credit');
   const fromBank = unpaid.filter((i) => !onCards.includes(i));
   const broken = data.connections.filter((c) => c.status === 'login_required' || c.status === 'pending_disconnect');
-  const loading = data.connections.filter((c) => !c.refreshed_at && c.status === 'ok');
-  const oldest = data.connections.map((c) => c.refreshed_at).filter((d) => d !== null).sort()[0] ?? null;
+  const revoked = data.connections.filter((c) => c.status === 'revoked');
+  const loading = data.connections.filter((c) => !c.refreshed_at && c.refreshing);
+  const oldest = data.connections.filter((c) => c.status !== 'revoked').map((c) => c.refreshed_at).filter((d) => d !== null).sort()[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -43,13 +44,19 @@ export function Overview() {
           <Link to="/connections" className="font-medium underline">Fix it in Banks</Link>
         </Notice>
       )}
+      {revoked.length > 0 && (
+        <Notice>
+          Budj.It’s access to {revoked.map((c) => c.institution_name).join(', ')} was withdrawn, and the saved data will be erased.{' '}
+          <Link to="/connections" className="font-medium underline">Reconnect or remove in Banks</Link>
+        </Notice>
+      )}
       {loading.length > 0 && <Notice>Loading {loading.map((c) => c.institution_name).join(', ')}. This can take a minute or two.</Notice>}
 
       <dl className="card grid grid-cols-2 sm:grid-cols-4">
         <Stat label="Net worth">{money(data.net_worth_cents)}</Stat>
         <Stat label="You have">{money(data.assets_cents)}</Stat>
         <Stat label="You owe">{money(data.debts_cents)}</Stat>
-        <Stat label="Updated" small>{ago(oldest)}</Stat>
+        <Stat label="Updated" small>{ago(oldest)}<span role="status" className="ml-2 text-xs font-normal text-gray-500">{updating && 'Updating…'}</span></Stat>
       </dl>
 
       <div>

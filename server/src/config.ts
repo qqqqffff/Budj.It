@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { Keyring } from './crypto.js';
+
 export interface PlaidConfig {
   clientId: string;
   secret: string;
@@ -18,6 +21,8 @@ export interface HandoffConfig {
   secret: string;
   /** How long a session made from a handoff lasts; roles are re-read at the next handoff. */
   sessionSeconds: number;
+  /** Where people set up multi-factor sign-in, on Apollo's site. */
+  mfaSetupUrl?: string;
 }
 
 export interface Config {
@@ -37,8 +42,8 @@ export interface Config {
   audiences: string[];
   /** Realm role needed to use the app. Empty string allows any signed-in user. */
   requiredRole: string;
-  /** AES-256 key sealing Plaid access tokens and session refresh tokens. */
-  tokenKey: Buffer;
+  /** Seals Plaid access tokens, session refresh tokens and sign-in cookies. */
+  tokenKeys: Keyring;
   /** Undefined disables bank linking; everything else keeps working. */
   plaid?: PlaidConfig;
   /**
@@ -46,11 +51,22 @@ export interface Config {
    * Apollo's login page is the only way in for the website.
    */
   handoff?: HandoffConfig;
+  /** Refuse everyone whose sign-in had no second factor (budjit_mfa_requirement.md). */
+  mfaRequired: boolean;
+  /**
+   * Erase the data of people whose Apollo SFS account no longer exists. Needs
+   * Budj.It's Keycloak service account to hold realm-management's view-users.
+   */
+  accountDeletionCheck: boolean;
   /** Directory of the built web app; undefined in development (Vite serves it). */
   webDir?: string;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+/** Each of these can also be given as NAME_FILE, the path of a file holding the value. */
+const SECRETS = ['DATABASE_URL', 'KEYCLOAK_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY', 'TOKEN_ENCRYPTION_OLD_KEYS', 'PLAID_SECRET', 'HANDOFF_SECRET'];
+
+export function loadConfig(processEnv: NodeJS.ProcessEnv = process.env): Config {
+  const env = withSecretFiles(processEnv);
   const required = (name: string): string => {
     const value = env[name];
     if (!value) throw new Error(`missing required environment variable ${name}`);
@@ -58,11 +74,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   const url = (name: string) => required(name).replace(/\/+$/, '');
 
-  const tokenKey = Buffer.from(required('TOKEN_ENCRYPTION_KEY'), 'base64');
-  if (tokenKey.length !== 32) throw new Error('TOKEN_ENCRYPTION_KEY must be base64 of 32 bytes');
-
   const publicUrl = url('PUBLIC_URL');
   const clientId = env.KEYCLOAK_CLIENT_ID || 'budjit';
+  const handoff = loadHandoff(env);
+  // Without this, losing the settings would quietly bring back the development sign-in form.
+  if (env.NODE_ENV === 'production' && !handoff) {
+    throw new Error('production needs APOLLO_LOGIN_URL, APOLLO_HANDOFF_URL and HANDOFF_SECRET');
+  }
+  const mfaRequired = flag(env, 'MFA_REQUIRED', false);
+  // Only Apollo can report a second factor, and people need a way to set one up.
+  if (mfaRequired && !handoff?.mfaSetupUrl) {
+    throw new Error('MFA_REQUIRED needs the Apollo sign-in settings and APOLLO_MFA_SETUP_URL');
+  }
   return {
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT || 8090),
@@ -77,11 +100,51 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     audiences: (env.BEARER_AUDIENCES || clientId).split(',').map((s) => s.trim()).filter(Boolean),
     requiredRole: env.REQUIRED_ROLE ?? 'admin',
-    tokenKey,
+    tokenKeys: loadKeys(required('TOKEN_ENCRYPTION_KEY'), env.TOKEN_ENCRYPTION_OLD_KEYS),
     plaid: loadPlaid(env, publicUrl),
-    handoff: loadHandoff(env),
+    handoff,
+    mfaRequired,
+    accountDeletionCheck: flag(env, 'ACCOUNT_DELETION_CHECK', false),
     webDir: env.WEB_DIR || undefined,
   };
+}
+
+function loadKeys(current: string, old = ''): Keyring {
+  const key = (name: string, text: string) => {
+    // Buffer.from skips what is not base64, which would hide a wrong separator or a damaged key.
+    if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(text)) throw new Error(`${name} must be base64 of 32 bytes`);
+    return Buffer.from(text, 'base64');
+  };
+  return new Keyring(
+    key('TOKEN_ENCRYPTION_KEY', current.trim()),
+    old.split(',').map((s) => s.trim()).filter(Boolean).map((s) => key('each of TOKEN_ENCRYPTION_OLD_KEYS', s)),
+  );
+}
+
+function withSecretFiles(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const name of SECRETS) {
+    const file = env[`${name}_FILE`];
+    if (!file) continue;
+    if (env[name]) throw new Error(`set ${name} or ${name}_FILE, not both`);
+    let value: string;
+    try {
+      value = readFileSync(file, 'utf8').replace(/\r?\n$/, '');
+    } catch (err) {
+      throw new Error(`cannot read ${name}_FILE: ${(err as NodeJS.ErrnoException).code}`);
+    }
+    // No old keys is the normal state, so the deploy can always mount this file.
+    if (!value && name !== 'TOKEN_ENCRYPTION_OLD_KEYS') throw new Error(`${name}_FILE is empty`);
+    out[name] = value;
+  }
+  return out;
+}
+
+/** A switch that must not be misread: a typo stops the server. */
+function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const value = env[name] || String(fallback);
+  if (value !== 'true' && value !== 'false') throw new Error(`${name} must be true or false`);
+  return value === 'true';
 }
 
 function loadHandoff(env: NodeJS.ProcessEnv): HandoffConfig | undefined {
@@ -98,7 +161,10 @@ function loadHandoff(env: NodeJS.ProcessEnv): HandoffConfig | undefined {
     loginUrl: url('APOLLO_LOGIN_URL'),
     redeemUrl: url('APOLLO_HANDOFF_URL'),
     secret: env.HANDOFF_SECRET!,
-    sessionSeconds: 12 * 3600,
+    // Apollo repeats the handoff without a prompt while its own session lives, and
+    // refuses banned users, so this is also how long a ban or lost role can go unnoticed.
+    sessionSeconds: 3600,
+    mfaSetupUrl: env.APOLLO_MFA_SETUP_URL ? url('APOLLO_MFA_SETUP_URL') : undefined,
   };
 }
 

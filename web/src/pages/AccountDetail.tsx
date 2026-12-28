@@ -1,12 +1,14 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
-import { api, ApiError, localDay, type AccountDetail as Detail, type Delta, type Liability, type PayoffComparison } from '../api';
+import { Link, useParams } from '@tanstack/react-router';
+import { useRef, useState } from 'react';
+import { api, localDay, type AccountDetail as Detail, type Delta, type Liability, type PayoffComparison, type StoredTransactions, type Transaction } from '../api';
 import { LineChart } from '../components/LineChart';
 import { MdWarningAmber } from 'react-icons/md';
-import { Badge, ErrorNote, Fact, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
+import { RefreshButton } from '../components/RefreshButton';
+import { Badge, ErrorNote, Fact, Notice, PageSkeleton, Section, Skeleton, Updated, usePageTitle } from '../components/ui';
 import { UpcomingList } from '../components/Upcoming';
-import { accountLabel, ago, day, money, months, percent, signed, words } from '../format';
+import { accountLabel, dateOf, day, fullDay, money, months, percent, signed, words } from '../format';
+import { expectMore, useConnections } from '../updates';
 import { useAccounts } from './Accounts';
 
 const axis = (cents: number, compact: boolean) => compact
@@ -18,6 +20,8 @@ export function AccountDetail() {
   usePageTitle('Account');
   const { accountId } = useParams({ from: '/app/accounts/$accountId' });
   const accounts = useAccounts();
+  const connections = useConnections();
+  const queries = useQueryClient();
   const { data, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['account', accountId, localDay()],
     queryFn: () => api<Detail>(`/accounts/${accountId}?today=${localDay()}`),
@@ -27,6 +31,20 @@ export function AccountDetail() {
 
   const { account, deltas, month, history, liability, holdings, upcoming, refresh } = data;
   const owed = account.category === 'installment' || account.category === 'credit';
+  const connection = connections.data?.find((c) => c.id === account.connection_id);
+  const updating = connection?.refreshing ?? refresh.refreshing;
+  const canRefresh = account.connection_status !== 'login_required' && account.connection_status !== 'revoked';
+  const refreshNow = async () => {
+    try {
+      queries.setQueryData(['account', accountId, localDay()], await api<Detail>(`/accounts/${accountId}/refresh?today=${localDay()}`, { method: 'POST' }));
+      void queries.invalidateQueries({ predicate: (q) => ['overview', 'accounts', 'connections', 'transactions'].includes(String(q.queryKey[0])) });
+      expectMore(queries);
+    } catch (err) {
+      // The connection may need a new sign-in now.
+      void queries.invalidateQueries({ predicate: (q) => ['account', 'connections'].includes(String(q.queryKey[0])) });
+      throw err;
+    }
+  };
   const names = new Map((accounts.data ?? [account]).map((a) => [a.id, a]));
 
   return (
@@ -42,11 +60,19 @@ export function AccountDetail() {
             {account.limit_cents !== null && `${money(account.limit_cents, account.currency)} limit`}
           </p>
         </div>
-        <RefreshButton key={accountId} accountId={accountId} cooldown={refresh.cooldown_seconds} since={dataUpdatedAt} refreshedAt={account.refreshed_at} />
+        <div className="text-right">
+          {canRefresh && <RefreshButton key={accountId} refresh={refreshNow} of={accountLabel(account)} cooldown={refresh.cooldown_seconds} since={dataUpdatedAt} updating={updating} />}
+          <p className="mt-1 text-xs text-gray-500"><Updated at={account.refreshed_at} updating={updating} /></p>
+        </div>
       </header>
 
       {refresh.notices.length > 0 && <Notice>{account.institution} didn’t provide: {refresh.notices.join(', ')}.</Notice>}
-      {account.connection_status === 'login_required' && <Notice>This is the last saved data. Sign in to {account.institution} again from Banks to update it.</Notice>}
+      {account.connection_status === 'login_required' && <Notice>This is the last saved data. Sign in to {account.institution} again from <BanksLink /> to update it.</Notice>}
+      {account.connection_status === 'revoked' && (
+        <Notice>
+          Budj.It’s access to {account.institution} was withdrawn. This is the last saved data, and it will be erased{connection?.erase_after ? ` on ${dateOf(connection.erase_after)}` : ''} unless you reconnect in <BanksLink />.
+        </Notice>
+      )}
 
       <dl className="card grid grid-cols-3 divide-x divide-gray-100">
         {([['Since yesterday', deltas.day], ['Past 7 days', deltas.week], ['This month', deltas.month]] as const).map(([label, delta]) =>
@@ -73,57 +99,80 @@ export function AccountDetail() {
       </>}>
         {month.transactions.length === 0
           ? <p className="px-5 py-8 text-center text-sm text-gray-500">{account.type === 'loan' ? 'This lender doesn’t share individual transactions, or there are none this month.' : 'None so far this month.'}</p>
-          : <ul className="divide-y divide-gray-100">{month.transactions.map((t) => (
-            <li key={t.id} className="flex items-center gap-4 px-5 py-3 hover:bg-gray-50">
-              <span className="w-12 shrink-0 text-xs text-gray-500">{day(t.date)}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-gray-900">{t.merchant_name ?? t.name}</span>
-                <span className="block text-xs text-gray-500">{t.category && words(t.category)}{t.pending && ' · Pending'}</span>
-              </span>
-              <span className={`amount shrink-0 text-sm ${t.amount_cents < 0 ? 'text-green-700' : ''}`}>{signed(0 - t.amount_cents, t.currency)}</span>
-            </li>))}
-          </ul>}
+          : <TransactionList transactions={month.transactions} />}
       </Section>
+
+      {/* Investment accounts report holdings instead. */}
+      {['depository', 'credit', 'loan'].includes(account.type) && <EarlierTransactions key={`${accountId}-earlier`} accountId={accountId} bank={account.institution} />}
     </div>
   );
 }
 
-/** The server enforces the 5 minutes; this only counts down what it reported. */
-function RefreshButton({ accountId, cooldown, since, refreshedAt }: { accountId: string; cooldown: number; since: number; refreshedAt: string | null }) {
+const BanksLink = () => <Link to="/connections" className="font-medium underline">Banks</Link>;
+
+/** Stored transactions from before this month, and more from the bank on request. */
+function EarlierTransactions({ accountId, bank }: { accountId: string; bank: string }) {
   const queries = useQueryClient();
-  const [now, setNow] = useState(Date.now());
-  const [blockedUntil, setBlockedUntil] = useState(0);
-  const refresh = useMutation({
-    mutationFn: () => api<Detail>(`/accounts/${accountId}/refresh?today=${localDay()}`, { method: 'POST' }),
-    onSuccess: (detail) => {
-      queries.setQueryData(['account', accountId, localDay()], detail);
-      void queries.invalidateQueries({ queryKey: ['overview'] });
-      void queries.invalidateQueries({ queryKey: ['accounts'] });
-    },
-    onError: (err) => {
-      if (err instanceof ApiError && err.retryAfter) setBlockedUntil(Date.now() + err.retryAfter * 1000);
-      void queries.invalidateQueries({ queryKey: ['account', accountId] });
-    },
-    onSettled: () => setNow(Date.now()),
+  const [open, setOpen] = useState(false);
+  const reach = useRef<HTMLParagraphElement>(null);
+  const key = ['transactions', accountId];
+  const { data, error, refetch } = useQuery({
+    queryKey: key, queryFn: () => api<StoredTransactions>(`/accounts/${accountId}/transactions`), enabled: open,
   });
-  const until = Math.max(since + cooldown * 1000, blockedUntil);
-  const left = Math.max(0, Math.ceil((until - now) / 1000));
-  useEffect(() => {
-    if (left === 0) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [left === 0]);
-  useEffect(() => setNow(Date.now()), [since]);
+  const older = useMutation({
+    mutationFn: () => api<StoredTransactions>(`/accounts/${accountId}/history`, { method: 'POST' }),
+    onSuccess: (all) => {
+      queries.setQueryData(key, all);
+      // The button that had focus is about to go.
+      if (!all.older_available) reach.current?.focus();
+    },
+    // The bank may have asked for a new sign-in, or withdrawn access.
+    onError: () => void queries.invalidateQueries({ queryKey: ['connections'] }),
+  });
+  const monthStart = `${localDay().slice(0, 7)}-01`;
+  const byMonth = Map.groupBy(data?.transactions.filter((t) => t.date < monthStart) ?? [], (t) => t.date.slice(0, 7));
 
   return (
-    <div className="text-right">
-      <button className="btn-secondary" disabled={refresh.isPending || left > 0} onClick={() => refresh.mutate()}>
-        {refresh.isPending ? 'Refreshing…' : left > 0 ? `Refresh in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Refresh'}
-      </button>
-      <p className="mt-1 text-xs text-gray-500">Updated {ago(refreshedAt)}</p>
-      {refresh.error && !(refresh.error instanceof ApiError && refresh.error.status === 429) &&
-        <p role="alert" className="mt-1 max-w-56 text-xs text-red-700">{(refresh.error as Error).message}</p>}
-    </div>
+    <Section title="Earlier transactions" aside={
+      <button className="link cursor-pointer" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}<span className="sr-only"> earlier transactions</span></button>
+    }>
+      {!open ? <p className="px-5 py-4 text-sm text-gray-500">Up to one year back.</p>
+        : error && !data ? <div className="p-5"><ErrorNote error={error} retry={() => void refetch()} /></div>
+        : !data ? <div role="status" className="p-5"><span className="sr-only">Loading…</span><Skeleton className="h-24 w-full" /></div>
+        : <>
+          {byMonth.size === 0 && <p className="px-5 py-8 text-center text-sm text-gray-500">None saved from before this month.</p>}
+          {[...byMonth].map(([month, transactions]) => (
+            <div key={month} className="border-b border-gray-100">
+              <h3 className="px-5 pt-4 pb-1 text-xs font-semibold text-gray-500">{day(`${month}-01`, { month: 'long', year: 'numeric' })}</h3>
+              <TransactionList transactions={transactions} />
+            </div>
+          ))}
+          <div className="space-y-3 px-5 py-4">
+            {older.error ? <ErrorNote error={older.error} /> : null}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p ref={reach} tabIndex={-1} role="status" className="text-sm text-gray-500">{data.stored_from
+                ? `The list goes back to ${fullDay(data.stored_from)}.${Date.parse(data.stored_from) < Date.now() - 364 * 86_400_000 ? ' Budj.It keeps up to one year.' : ''}`
+                : `${bank} is still preparing older transactions.`}</p>
+              {data.older_available && <button className="btn-secondary" disabled={older.isPending} onClick={() => older.mutate()}>{older.isPending ? 'Loading…' : 'Load older transactions'}</button>}
+            </div>
+          </div>
+        </>}
+    </Section>
+  );
+}
+
+function TransactionList({ transactions }: { transactions: Transaction[] }) {
+  return (
+    <ul className="divide-y divide-gray-100">{transactions.map((t) => (
+      <li key={t.id} className="flex items-center gap-4 px-5 py-3 hover:bg-gray-50">
+        <span className="w-12 shrink-0 text-xs text-gray-500">{day(t.date)}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm text-gray-900">{t.merchant_name ?? t.name}</span>
+          <span className="block text-xs text-gray-500">{t.category && words(t.category)}{t.pending && ' · Pending'}</span>
+        </span>
+        <span className={`amount shrink-0 text-sm ${t.amount_cents < 0 ? 'text-green-700' : ''}`}>{signed(0 - t.amount_cents, t.currency)}</span>
+      </li>))}
+    </ul>
   );
 }
 
@@ -131,10 +180,10 @@ function DeltaTile({ label, delta, owed, currency }: { label: string; delta: Del
   const change = delta?.change_cents ?? 0;
   const good = owed ? change < 0 : change > 0;
   return (
-    <div className="px-5 py-4">
+    <div className="px-3 py-4 sm:px-5">
       <dt className="text-xs text-gray-500">{label}</dt>
-      <dd className={`amount mt-1 text-base sm:text-lg ${change === 0 ? '' : good ? 'text-green-700' : 'text-red-700'}`}>
-        {delta ? <>{change !== 0 && <span aria-hidden>{change > 0 ? '▲ ' : '▼ '}</span>}{signed(change, currency)}</> : '—'}
+      <dd className={`amount mt-1 text-sm sm:text-lg ${change === 0 ? '' : good ? 'text-green-700' : 'text-red-700'}`}>
+        {delta ? <>{change !== 0 && <span aria-hidden>{change > 0 ? '▲ ' : '▼ '}</span>}<span className="whitespace-nowrap">{signed(change, currency)}</span></> : '—'}
       </dd>
       <dd className="text-xs text-gray-500">{!delta ? 'Not enough history yet' : delta.estimated ? 'From transactions' : ''}</dd>
     </div>

@@ -1,83 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { sha256 } from '../src/crypto.js';
-import type { Plaid } from '../src/plaid/client.js';
+import { day, fakePlaid } from './fake-plaid.js';
 import { ALICE, BOB, type Harness, ORIGIN, skip, startHarness } from './harness.js';
-
-const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
-const plaidError = (error_code: string) => Object.assign(new Error('Request failed'), { response: { data: { error_code } } });
-
-/** A bank with checking, savings, a card and a student loan. */
-function fakePlaid() {
-  const calls: Record<string, any[]> = {};
-  const state = { checking: 1000, fail: undefined as string | undefined, item: 0, webhookKey: undefined as any };
-  const acct = (account_id: string, type: string, subtype: string, current: number, over = {}) => ({
-    account_id, name: `${subtype} acct`, official_name: null, mask: account_id.slice(-4), type, subtype,
-    balances: { current, available: null, limit: null, iso_currency_code: 'USD', ...over },
-  });
-  const accounts = () => [
-    acct('chk-1111', 'depository', 'checking', state.checking),
-    acct('sav-2222', 'depository', 'savings', 5000),
-    acct('crd-3333', 'credit', 'credit card', 400, { limit: 2000 }),
-    acct('stu-4444', 'loan', 'student', 12_000),
-  ];
-  const txn = (transaction_id: string, amount: number, date: string, primary: string, account_id = 'chk-1111') => ({
-    transaction_id, account_id, amount, date, name: transaction_id, merchant_name: null, pending: false,
-    iso_currency_code: 'USD', personal_finance_category: { primary, detailed: primary },
-  });
-  const pages: any[] = [
-    { added: [txn('coffee', 4.5, day(0), 'FOOD_AND_DRINK'), txn('old', 20, day(-60), 'FOOD_AND_DRINK')], modified: [], removed: [], next_cursor: 'c1', has_more: true },
-    { added: [txn('loanpay', 150, day(-20), 'LOAN_PAYMENTS')], modified: [], removed: [], next_cursor: 'c2', has_more: false },
-  ];
-  const on = (name: string, fn: (req: any) => any) => async (req: any) => {
-    (calls[name] ??= []).push(req);
-    if (state.fail && name !== 'itemRemove') throw plaidError(state.fail);
-    return { data: await fn(req) };
-  };
-  const plaid = {
-    linkTokenCreate: on('linkTokenCreate', () => ({ link_token: 'link-1' })),
-    itemPublicTokenExchange: on('exchange', () => ({ access_token: 'access-secret', item_id: `item-${++state.item}` })),
-    itemRemove: on('itemRemove', () => ({})),
-    accountsGet: on('accountsGet', () => ({
-      accounts: accounts(),
-      item: { institution_id: 'ins_1', institution_name: 'First Bank', products: ['transactions', 'liabilities'], billed_products: [] },
-    })),
-    accountsBalanceGet: on('balance', (r) => ({ accounts: accounts().filter((a) => r.options.account_ids.includes(a.account_id)) })),
-    liabilitiesGet: on('liabilities', (r) => {
-      const only = (id: string) => !r.options || r.options.account_ids.includes(id);
-      return { liabilities: {
-        credit: only('crd-3333') ? [{
-          account_id: 'crd-3333', is_overdue: false, next_payment_due_date: day(5), minimum_payment_amount: 35,
-          last_payment_amount: null, last_payment_date: null, last_statement_balance: 380, last_statement_issue_date: day(-10),
-          aprs: [{ apr_type: 'purchase_apr', apr_percentage: 24, balance_subject_to_apr: 380, interest_charge_amount: 7.6 }],
-        }] : null,
-        student: only('stu-4444') ? [{
-          account_id: 'stu-4444', interest_rate_percentage: 6, next_payment_due_date: day(10), minimum_payment_amount: 150,
-          last_payment_amount: 150, last_payment_date: day(-21), outstanding_interest_amount: 42.5,
-          ytd_interest_paid: 600, ytd_principal_paid: 900, origination_principal_amount: 15_000,
-          loan_status: { type: 'repayment' }, repayment_plan: { type: 'standard', description: null },
-        }] : null,
-        mortgage: null,
-      } };
-    }),
-    transactionsSync: on('sync', (r) => {
-      const page = pages[r.cursor === undefined ? 0 : r.cursor === 'c1' ? 1 : 99];
-      return { ...(page ?? { added: [], modified: [], removed: [], next_cursor: r.cursor, has_more: false }), transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE' };
-    }),
-    transactionsRefresh: on('txnRefresh', () => ({})),
-    transactionsRecurringGet: on('recurring', () => {
-      const s = (stream_id: string, amount: number, category: string, date: string, ids: string[]) => ({
-        stream_id, account_id: 'chk-1111', description: stream_id, merchant_name: null, is_active: true, frequency: 'MONTHLY',
-        last_amount: { amount }, average_amount: { amount }, last_date: day(-20), predicted_next_date: date,
-        transaction_ids: ids, personal_finance_category: { primary: category, detailed: category },
-      });
-      return { inflow_streams: [s('payroll', -2000, 'INCOME', day(3), [])], outflow_streams: [s('servicer', 150, 'LOAN_PAYMENTS', day(10), ['loanpay'])] };
-    }),
-    webhookVerificationKeyGet: on('webhookKey', () => ({ key: state.webhookKey })),
-  };
-  return { plaid: plaid as unknown as Plaid, calls, state };
-}
 
 describe('banking', { skip }, () => {
   let h: Harness;
@@ -87,6 +11,8 @@ describe('banking', { skip }, () => {
 
   before(async () => {
     h = await startHarness(fake.plaid);
+    await h.acceptTerms(ALICE);
+    await h.acceptTerms(BOB);
   });
   after(() => h.stop());
 
@@ -103,9 +29,8 @@ describe('banking', { skip }, () => {
     assert.equal((await h.call(ALICE, 'POST', '/connections', { public_token: 'p' })).status, 201);
     await h.worker.stop();
     await h.worker.drain();
-    const { rows } = await h.admin.query('SELECT access_token_enc, sync_cursor, status FROM connections');
+    const { rows } = await h.admin.query('SELECT access_token_enc, status FROM connections');
     assert.ok(!rows[0].access_token_enc.includes('access-secret'));
-    assert.equal(rows[0].sync_cursor, 'c2');
     assert.equal(rows[0].status, 'ok');
     assert.equal((await h.admin.query('SELECT * FROM transactions')).rowCount, 3);
   });
@@ -151,16 +76,6 @@ describe('banking', { skip }, () => {
     assert.deepEqual(body.deltas.day, { change_cents: 10_000, estimated: false });
   });
 
-  test('data is cached for a day, then refreshed once', async () => {
-    const before = fake.calls.sync!.length;
-    await h.worker.drain();
-    assert.equal(fake.calls.sync!.length, before, 'not due yet');
-    await h.admin.query("UPDATE connections SET next_refresh_at = now() - interval '1 second'");
-    await Promise.all([h.worker.drain(), h.worker.drain()]);
-    assert.equal(fake.calls.sync!.length, before + 1);
-    assert.equal(fake.calls.sync!.at(-1).cursor, 'c2', 'continues from the saved cursor');
-  });
-
   test('manual refresh covers one account and has a 5 minute server-side cooldown', async () => {
     const id = await accountId('checking acct');
     fake.state.checking = 1234.56;
@@ -194,12 +109,12 @@ describe('banking', { skip }, () => {
 
   test('a bank needing a new sign-in is flagged, not retried, then repaired', async () => {
     fake.state.fail = 'ITEM_LOGIN_REQUIRED';
-    await h.admin.query('UPDATE connections SET next_refresh_at = now()');
+    await h.admin.query('UPDATE connections SET fetch_at = now()');
     await h.worker.drain();
     const get = async () => (await h.call(ALICE, 'GET', '/connections')).body.connections[0];
     assert.equal((await get()).status, 'login_required');
     assert.equal((await h.call(ALICE, 'GET', '/overview')).body.categories[0].total_cents, 123_456, 'saved data stays');
-    await h.admin.query('UPDATE connections SET next_refresh_at = now()');
+    await h.admin.query('UPDATE connections SET fetch_at = now()');
     const calls = fake.calls.accountsGet!.length;
     await h.worker.drain();
     assert.equal(fake.calls.accountsGet!.length, calls);
@@ -212,19 +127,11 @@ describe('banking', { skip }, () => {
   });
 
   test('webhooks must be signed by Plaid, recent and unmodified', async () => {
-    const pair = await generateKeyPair('ES256');
-    fake.state.webhookKey = { ...(await exportJWK(pair.publicKey)), alg: 'ES256', kid: 'k1' };
-    const body = JSON.stringify({ webhook_type: 'ITEM', webhook_code: 'PENDING_DISCONNECT', item_id: 'item-1' });
-    const sign = (payload: string, iat = Math.floor(Date.now() / 1000)) =>
-      new SignJWT({ request_body_sha256: sha256(payload).toString('hex') })
-        .setProtectedHeader({ alg: 'ES256', kid: 'k1' }).setIssuedAt(iat).sign(pair.privateKey);
-    const send = async (jwt: string) => (await fetch(`${h.url}/webhooks/plaid`, {
-      method: 'POST', body, headers: { 'plaid-verification': jwt, 'content-type': 'application/json' },
-    })).status;
-    assert.equal(await send(''), 401);
-    assert.equal(await send(await sign('something else')), 401);
-    assert.equal(await send(await sign(body, Math.floor(Date.now() / 1000) - 600)), 401);
-    assert.equal(await send(await sign(body)), 200);
+    const body = { webhook_type: 'ITEM', webhook_code: 'PENDING_DISCONNECT', item_id: 'item-1' };
+    assert.equal(await fake.webhook(h, body, { jwt: '' }), 401);
+    assert.equal(await fake.webhook(h, body, { signed: 'something else' }), 401);
+    assert.equal(await fake.webhook(h, body, { iat: Math.floor(Date.now() / 1000) - 600 }), 401);
+    assert.equal(await fake.webhook(h, body), 200);
     assert.equal((await h.call(ALICE, 'GET', '/connections')).body.connections[0].status, 'pending_disconnect');
   });
 

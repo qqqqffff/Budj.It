@@ -1,9 +1,11 @@
 import type pg from 'pg';
-import type { RemovedTransaction, Transaction } from 'plaid/legacy';
+import type { Transaction } from 'plaid/legacy';
 import type { Config } from '../config.js';
 import { open } from '../crypto.js';
 import { withUser, type Db } from '../db.js';
-import { describePlaidError, plaidErrorCode, type Plaid } from './client.js';
+import { recordEvent } from '../events.js';
+import { addDays, isoDay } from '../money/dates.js';
+import { accessWithdrawn, describePlaidError, HISTORY_DAYS, plaidErrorCode, type Plaid } from './client.js';
 import { mapAccount, mapHoldings, mapLiabilities, mapStream, toCents } from './map.js';
 
 export interface RefreshDeps {
@@ -14,57 +16,179 @@ export interface RefreshDeps {
 
 /** The bank needs the user to sign in again before anything can be fetched. */
 export class ReconnectNeeded extends Error {}
+/** Plaid is still collecting an account's past transactions. */
+export class NotReady extends Error {}
 
 export const tokenContext = (connectionId: string) => `connection:${connectionId}`;
 
-const RECONNECT = new Set(['ITEM_LOGIN_REQUIRED', 'ITEM_LOCKED', 'USER_SETUP_REQUIRED', 'ACCESS_NOT_GRANTED', 'ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN']);
+const RECONNECT = new Set(['ITEM_LOGIN_REQUIRED', 'ITEM_LOCKED', 'USER_SETUP_REQUIRED', 'ACCESS_NOT_GRANTED', 'INVALID_ACCESS_TOKEN']);
+const reconnectNeeded = (code: string | undefined) => accessWithdrawn(code) || (code !== undefined && RECONNECT.has(code));
 
+/** Days fetched the first time an account is seen, and per "load older". */
+const LOAD_DAYS = 90;
+/** Days fetched after that; more after an absence (see windowStart). */
+const RECENT_DAYS = 14;
 /**
- * Fetches a connection's data and stores it. The caller must hold the lease.
- * With `onlyAccount` (a manual refresh), balances, loan details and holdings are
- * limited to that account; transactions share one cursor per connection.
+ * How far a longer fetch reaches back before the last one. Transactions change
+ * for about a week while they post; ones still pending are followed further.
  */
-export async function refreshConnection(
-  deps: RefreshDeps,
-  userId: string,
-  connectionId: string,
-  onlyAccount?: { id: string; plaidId: string },
-): Promise<void> {
+const OVERLAP_DAYS = 7;
+/** While Plaid is still collecting, it returns the last 30 days only. Anything older proves it has finished. */
+const PARTIAL_DAYS = 35;
+/** Looks for the history of a new link or account this many times when no webhook says it is ready. */
+export const HISTORY_CHECKS = 5;
+/** Minutes until the next look, by how many are left: 1, 2, 5, 15 and 60. */
+const HISTORY_WAITS = [60, 15, 5, 2, 1];
+
+/** Plaid has transactions for these types only; investments have their own endpoint. */
+export const TRANSACTION_TYPES = ['depository', 'credit', 'loan'];
+
+export const utcToday = () => isoDay(new Date());
+export const oldestAllowed = (today: string) => addDays(today, -HISTORY_DAYS);
+const earliest = (...days: string[]) => days.reduce((a, b) => (a < b ? a : b));
+const latest = (a: string, b: string) => (a > b ? a : b);
+
+export interface Scope {
+  /** Someone pressed refresh: ask the bank for live data, not Plaid's last copy. */
+  manual?: boolean;
+  /** Limit balances, transactions, loan details and holdings to this account. */
+  onlyPlaidId?: string;
+}
+
+/** Fetches a connection's data and stores it. The caller must hold the lease. */
+export async function refreshConnection(deps: RefreshDeps, userId: string, connectionId: string, scope: Scope = {}): Promise<void> {
   const { config, db } = deps;
-  const connection = await withUser(db, userId, async (c) => {
+  const known = await withUser(db, userId, async (c) => {
     const { rows } = await c.query(
-      `SELECT access_token_enc, sync_cursor, created_at > now() - interval '1 day' AS is_new
-         FROM connections WHERE id = $1`,
+      'SELECT access_token_enc, history_checks_left, revoked_account_ids FROM connections WHERE id = $1', [connectionId]);
+    const accounts = await c.query(
+      `SELECT plaid_account_id, transactions_through,
+              (SELECT min(date) FROM transactions t WHERE t.account_id = a.id AND t.pending) AS pending_since
+         FROM accounts a WHERE connection_id = $1`,
       [connectionId],
     );
-    return rows[0];
+    return rows[0] && {
+      ...rows[0] as { access_token_enc: Buffer; history_checks_left: number; revoked_account_ids: string[] },
+      accounts: new Map<string, KnownAccount>(accounts.rows.map((a) => [a.plaid_account_id, a])),
+    };
   });
-  if (!connection) return; // removed while queued
+  if (!known) return; // removed while queued
 
   try {
-    const accessToken = open(config.tokenKey, connection.access_token_enc, tokenContext(connectionId));
-    const data = await fetchAll(deps, accessToken, connection.sync_cursor, onlyAccount?.plaidId);
-    await withUser(db, userId, (c) => store(c, userId, connectionId, data, connection.is_new, onlyAccount !== undefined));
+    const accessToken = open(config.tokenKeys, 'bank-token', known.access_token_enc, tokenContext(connectionId));
+    const data = await fetchAll(deps, accessToken, known, scope);
+    await withUser(db, userId, (c) => store(c, userId, connectionId, data, scope.onlyPlaidId === undefined));
   } catch (err) {
-    const code = plaidErrorCode(err);
-    const reconnect = code !== undefined && RECONNECT.has(code);
-    console.error(`refresh of connection ${connectionId} failed: ${describePlaidError(err)}`);
-    await withUser(db, userId, (c) =>
-      c.query(
-        `UPDATE connections SET status = $2, error_code = $3, lease_until = NULL,
-                next_refresh_at = GREATEST(next_refresh_at, now() + interval '1 hour')
-          WHERE id = $1`,
-        [connectionId, reconnect ? 'login_required' : 'error', code ?? 'UNAVAILABLE'],
-      ),
-    );
-    throw reconnect ? new ReconnectNeeded() : err;
+    return failed(deps, userId, connectionId, err, scope.onlyPlaidId ? 'account' : 'all');
   }
+}
+
+/**
+ * Fetches the 90 days before what is stored, for one account. The caller must
+ * hold the lease, so this cannot race a refresh for the same days.
+ */
+export async function loadOlder(
+  deps: RefreshDeps, userId: string,
+  account: { connection_id: string; plaid_account_id: string; transactions_from: string },
+): Promise<void> {
+  const { config, db, plaid } = deps;
+  const { connection_id, plaid_account_id } = account;
+  const end = addDays(account.transactions_from, -1);
+  const start = latest(addDays(account.transactions_from, -LOAD_DAYS), oldestAllowed(utcToday()));
+  try {
+    const { rows } = await withUser(db, userId, (c) =>
+      c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connection_id]));
+    if (!rows[0]) return; // removed meanwhile
+    const accessToken = open(config.tokenKeys, 'bank-token', rows[0].access_token_enc, tokenContext(connection_id));
+    const transactions = await fetchTransactions(plaid, accessToken, [plaid_account_id], start, end);
+    await withUser(db, userId, async (c) => {
+      const connection = await release(c, connection_id);
+      if (!connection || connection.status === 'revoked' || !transactions) return;
+      await storeWindow(c, userId, { start, end, ids: [plaid_account_id], transactions, complete: true });
+    });
+    if (!transactions) throw new NotReady();
+  } catch (err) {
+    if (err instanceof NotReady) throw err;
+    return failed(deps, userId, connection_id, err, 'history');
+  }
+}
+
+/** Ends the lease and holds the row, so what follows cannot interleave with a removal or a webhook. */
+async function release(c: pg.PoolClient, connectionId: string) {
+  const { rows } = await c.query(
+    'UPDATE connections SET lease_until = NULL WHERE id = $1 RETURNING status, revoked_account_ids', [connectionId]);
+  return rows[0] as { status: string; revoked_account_ids: string[] } | undefined;
+}
+
+/** Records a failed fetch and rethrows. Nothing is retried until someone visits or asks again. */
+async function failed(
+  deps: RefreshDeps, userId: string, connectionId: string, err: unknown, what: 'all' | 'account' | 'history',
+): Promise<never> {
+  const code = plaidErrorCode(err);
+  const reconnect = reconnectNeeded(code);
+  console.error(`refresh of connection ${connectionId} failed: ${describePlaidError(err)}`);
+  await withUser(deps.db, userId, async (c) => {
+    await release(c, connectionId);
+    if (accessWithdrawn(code)) {
+      await markRevoked(c, userId, connectionId);
+    } else if (reconnect || what !== 'history') { // older transactions say nothing about the current data
+      await c.query(
+        `UPDATE connections SET status = $2, error_code = $3, fetch_at = CASE WHEN $4 THEN NULL ELSE fetch_at END
+          WHERE id = $1 AND status <> 'revoked'`,
+        [connectionId, reconnect ? 'login_required' : 'error', code ?? 'UNAVAILABLE', reconnect || what === 'all'],
+      );
+    }
+  });
+  throw reconnect ? new ReconnectNeeded() : err;
+}
+
+/** Stops fetching at once; the data is erased after 30 days unless the user reconnects. */
+export async function markRevoked(c: pg.PoolClient, userId: string, connectionId: string): Promise<void> {
+  const { rowCount } = await c.query(
+    `UPDATE connections SET status = 'revoked', error_code = 'USER_PERMISSION_REVOKED', revoked_at = now(), fetch_at = NULL
+      WHERE id = $1 AND status <> 'revoked'`,
+    [connectionId],
+  );
+  if (rowCount) await recordEvent(c, { event: 'bank_permission_revoked', userId, connectionId });
+}
+
+interface KnownAccount {
+  /** How far Plaid's data reached at the last fetch; null until the first load is complete. */
+  transactions_through: string | null;
+  pending_since: string | null;
+}
+
+/**
+ * The first day to ask for. Plaid's data for the last fetch ended at
+ * `transactions_through`, so an absence, or a bank that could not be reached for
+ * a while, leaves no hole. A pending transaction posts under a new ID, so its
+ * day is asked for again however old it is; otherwise it would stay as a duplicate.
+ */
+export function windowStart(today: string, account: KnownAccount | undefined): string {
+  if (!account?.transactions_through) return addDays(today, -LOAD_DAYS);
+  return latest(oldestAllowed(today), earliest(
+    addDays(today, -RECENT_DAYS), addDays(account.transactions_through, -OVERLAP_DAYS), account.pending_since ?? today));
+}
+
+/** One range of days for the accounts in `ids`, replacing what is stored for exactly those. */
+interface Window {
+  start: string;
+  end: string;
+  ids: string[];
+  transactions: Transaction[];
+  /** False while Plaid may still add to these days. */
+  complete: boolean;
 }
 
 type Fetched = Awaited<ReturnType<typeof fetchAll>>;
 
-async function fetchAll(deps: RefreshDeps, access_token: string, cursor: string | null, onlyPlaidId?: string) {
+async function fetchAll(
+  deps: RefreshDeps, access_token: string,
+  known: { history_checks_left: number; revoked_account_ids: string[]; accounts: Map<string, KnownAccount> },
+  { manual, onlyPlaidId }: Scope,
+) {
   const { plaid, config } = deps;
+  const live = manual && config.plaid?.liveRefresh;
   const notices: string[] = [];
   const options = onlyPlaidId ? { account_ids: [onlyPlaidId] } : undefined;
 
@@ -74,7 +198,8 @@ async function fetchAll(deps: RefreshDeps, access_token: string, cursor: string 
       return (await call()).data;
     } catch (err) {
       const code = plaidErrorCode(err);
-      if (!code || RECONNECT.has(code)) throw err;
+      if (!code || reconnectNeeded(code)) throw err;
+      if (code === 'PRODUCT_NOT_READY') return null; // on its way, not missing
       console.warn(`${label} unavailable: ${describePlaidError(err)}`);
       notices.push(label);
       return null;
@@ -83,11 +208,11 @@ async function fetchAll(deps: RefreshDeps, access_token: string, cursor: string 
 
   const { data: base } = await plaid.accountsGet({ access_token });
   let accounts = base.accounts;
-  if (onlyPlaidId && config.plaid?.liveRefresh) {
-    const live = await optional('live balance', () => plaid.accountsBalanceGet({ access_token, options }));
-    accounts = live?.accounts ?? accounts;
+  if (live) {
+    const current = await optional('live balance', () => plaid.accountsBalanceGet({ access_token, options }));
+    accounts = current?.accounts ?? accounts;
   }
-  if (onlyPlaidId) accounts = accounts.filter((a) => a.account_id === onlyPlaidId);
+  accounts = accounts.filter((a) => (!onlyPlaidId || a.account_id === onlyPlaidId) && !known.revoked_account_ids.includes(a.account_id));
 
   // Calling an endpoint can add (and bill) its product, so only use linked ones.
   const products = new Set<string>([...(base.item.products ?? []), ...base.item.billed_products]);
@@ -98,16 +223,37 @@ async function fetchAll(deps: RefreshDeps, access_token: string, cursor: string 
   const investments = products.has('investments') && has(['investment', 'brokerage'])
     ? await optional('holdings', () => plaid.investmentsHoldingsGet({ access_token, options })) : null;
 
-  let transactions: Awaited<ReturnType<typeof syncTransactions>> | null = null;
+  const windows: Window[] = [];
+  /** Plaid's data reached this day before anything below was read. */
+  let through: string | null = null;
+  let loading = false;
   let streams: ReturnType<typeof mapStream>[] | null = null;
-  if (products.has('transactions')) {
-    if (onlyPlaidId && config.plaid?.liveRefresh) {
+  if (products.has('transactions') && has(TRANSACTION_TYPES)) {
+    if (live) {
       // Asks the bank for new transactions; they arrive by webhook moments later.
       await optional('live transactions', () => plaid.transactionsRefresh({ access_token }));
     }
-    transactions = await syncTransactions(plaid, access_token, cursor);
+    const updated = (await plaid.itemGet({ access_token })).data.status?.transactions?.last_successful_update;
+    through = updated ? isoDay(new Date(updated)) : null;
+
+    // Accounts usually share one range; a newly added one needs a longer one.
+    const today = utcToday();
+    const byStart = new Map<string, string[]>();
+    for (const a of accounts.filter((a) => TRANSACTION_TYPES.includes(a.type))) {
+      const account = known.accounts.get(a.account_id);
+      const key = `${windowStart(today, account)}|${account?.transactions_through ? 'again' : 'first'}`;
+      byStart.set(key, [...(byStart.get(key) ?? []), a.account_id]);
+    }
+    for (const [key, ids] of byStart) {
+      const [start, kind] = key.split('|') as [string, string];
+      const transactions = await fetchTransactions(plaid, access_token, ids, start, today);
+      const complete = transactions !== null && (kind === 'again' || known.history_checks_left === 0
+        || transactions.some((t) => t.date < addDays(today, -PARTIAL_DAYS)));
+      if (!complete) loading = true;
+      if (transactions) windows.push({ start, end: today, ids, transactions, complete });
+    }
     // Recurring streams need the initial history to be in place.
-    if (transactions.ready) {
+    if (windows.length) {
       const recurring = await optional('bill and income predictions', () => plaid.transactionsRecurringGet({ access_token }));
       if (recurring) {
         streams = [
@@ -124,44 +270,51 @@ async function fetchAll(deps: RefreshDeps, access_token: string, cursor: string 
     accounts: accounts.map(mapAccount),
     liabilities: liabilities && mapLiabilities(liabilities.liabilities),
     holdings: investments && mapHoldings(investments.holdings, investments.securities),
-    transactions,
+    windows,
+    through,
+    loading,
     streams,
     notices,
   };
 }
 
-async function syncTransactions(plaid: Plaid, access_token: string, start: string | null) {
-  for (let attempt = 1; ; attempt++) {
-    const changed: Transaction[] = [];
-    const removed: RemovedTransaction[] = [];
-    let cursor = start ?? undefined;
-    try {
-      for (;;) {
-        const { data } = await plaid.transactionsSync({ access_token, cursor, count: 500 });
-        changed.push(...data.added, ...data.modified);
-        removed.push(...data.removed);
-        cursor = data.next_cursor;
-        if (!data.has_more) {
-          const status: string = data.transactions_update_status;
-          return {
-            changed, removed, cursor: cursor || null,
-            ready: status !== 'NOT_READY',
-            complete: status !== 'NOT_READY' && status !== 'INITIAL_UPDATE_COMPLETE',
-          };
-        }
+/** Every transaction in the range, or null while Plaid has none ready. */
+async function fetchTransactions(
+  plaid: Plaid, access_token: string, account_ids: string[], start_date: string, end_date: string,
+): Promise<Transaction[] | null> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const found = new Map<string, Transaction>();
+    let total: number | undefined;
+    for (let offset = 0; ;) {
+      let page;
+      try {
+        page = (await plaid.transactionsGet({ access_token, start_date, end_date, options: { account_ids, count: 500, offset } })).data;
+      } catch (err) {
+        if (plaidErrorCode(err) === 'PRODUCT_NOT_READY') return null;
+        throw err;
       }
-    } catch (err) {
-      // Data shifted mid-read: every page must be re-read from the start cursor.
-      if (plaidErrorCode(err) !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || attempt === 3) throw err;
+      // Pages are cut from a live list, so one arriving or leaving shifts the rest:
+      // some would be missed, and storing the range would then delete them.
+      if (total !== undefined && page.total_transactions !== total) break;
+      total = page.total_transactions;
+      offset += page.transactions.length;
+      for (const t of page.transactions) found.set(t.transaction_id, t);
+      if (found.size !== offset) break;
+      if (offset >= total) return [...found.values()];
+      if (page.transactions.length === 0) break;
     }
   }
+  throw new Error('transactions kept changing while they were read');
 }
 
-/** One transaction, cursor included, so a crash replays instead of losing changes. */
-async function store(
-  c: pg.PoolClient, userId: string, connectionId: string, data: Fetched, isNew: boolean, manual: boolean,
-): Promise<void> {
-  const json = JSON.stringify;
+const json = JSON.stringify;
+
+/** `whole`: the fetch covered every account of the connection. */
+async function store(c: pg.PoolClient, userId: string, connectionId: string, data: Fetched, whole: boolean): Promise<void> {
+  const connection = await release(c, connectionId);
+  // Removed, or permission withdrawn, while the bank was answering: keep nothing.
+  if (!connection || connection.status === 'revoked') return;
+  const accounts = data.accounts.filter((a) => !connection.revoked_account_ids.includes(a.plaid_account_id));
 
   await c.query(
     `INSERT INTO accounts (user_id, connection_id, plaid_account_id, name, official_name, mask, type, subtype,
@@ -176,14 +329,18 @@ async function store(
             type = EXCLUDED.type, subtype = EXCLUDED.subtype, category = EXCLUDED.category,
             current_cents = EXCLUDED.current_cents, available_cents = EXCLUDED.available_cents,
             limit_cents = EXCLUDED.limit_cents, currency = EXCLUDED.currency, refreshed_at = now()`,
-    [userId, connectionId, json(data.accounts)],
+    [userId, connectionId, json(accounts)],
   );
   // Accounts the user stopped sharing, or that were closed, leave the overview.
+  // Should one come back, its transactions start over: days were missed.
   await c.query(
-    'UPDATE accounts SET closed = (plaid_account_id <> ALL ($2)) WHERE connection_id = $1',
+    `UPDATE accounts SET closed = (plaid_account_id <> ALL ($2)),
+            transactions_from = CASE WHEN plaid_account_id = ANY ($2) THEN transactions_from END,
+            transactions_through = CASE WHEN plaid_account_id = ANY ($2) THEN transactions_through END
+      WHERE connection_id = $1`,
     [connectionId, data.allPlaidIds],
   );
-  const touched = data.accounts.map((a) => a.plaid_account_id);
+  const touched = accounts.map((a) => a.plaid_account_id);
   await c.query(
     `INSERT INTO balance_snapshots (account_id, user_id, day, current_cents)
      SELECT id, user_id, (now() AT TIME ZONE 'UTC')::date, current_cents
@@ -192,33 +349,14 @@ async function store(
     [touched],
   );
 
-  if (data.transactions) {
-    const { changed, removed } = data.transactions;
-    await c.query('DELETE FROM transactions WHERE plaid_transaction_id = ANY ($1)', [
-      removed.map((t) => t.transaction_id),
-    ]);
-    // A transaction added and later modified within one sync appears twice.
-    const latest = new Map(changed.map((t) => [t.transaction_id, t]));
-    await c.query(
-      `INSERT INTO transactions (user_id, account_id, plaid_transaction_id, amount_cents, currency, date, name,
-                                 merchant_name, category, category_detail, pending)
-       SELECT $1, a.id, r.id, r.amount_cents, r.currency, r.date, r.name, r.merchant_name, r.category,
-              r.category_detail, r.pending
-         FROM jsonb_to_recordset($2::jsonb) AS r(id text, account text, amount_cents bigint, currency text,
-              date date, name text, merchant_name text, category text, category_detail text, pending boolean)
-         JOIN accounts a ON a.plaid_account_id = r.account
-       ON CONFLICT (plaid_transaction_id) DO UPDATE SET
-              account_id = EXCLUDED.account_id, amount_cents = EXCLUDED.amount_cents, date = EXCLUDED.date,
-              name = EXCLUDED.name, merchant_name = EXCLUDED.merchant_name, category = EXCLUDED.category,
-              category_detail = EXCLUDED.category_detail, pending = EXCLUDED.pending`,
-      [userId, json([...latest.values()].map((t) => ({
-        id: t.transaction_id, account: t.account_id, amount_cents: toCents(t.amount),
-        currency: t.iso_currency_code ?? 'USD', date: t.date, name: t.name, merchant_name: t.merchant_name ?? null,
-        category: t.personal_finance_category?.primary ?? null,
-        category_detail: t.personal_finance_category?.detailed ?? null, pending: t.pending,
-      })))],
-    );
-    await c.query('UPDATE connections SET sync_cursor = $2 WHERE id = $1', [connectionId, data.transactions.cursor]);
+  for (const window of data.windows) {
+    await storeWindow(c, userId, window);
+    if (window.complete) {
+      await c.query(
+        'UPDATE accounts SET transactions_through = GREATEST(transactions_through, $2::date) WHERE plaid_account_id = ANY ($1)',
+        [window.ids, data.through],
+      );
+    }
   }
 
   if (data.liabilities) {
@@ -270,17 +408,56 @@ async function store(
     );
   }
 
-  // A manual refresh covers one account, so it never postpones the daily one.
-  // A new connection is polled until Plaid has loaded its history.
-  const loading = isNew && data.transactions !== null && !data.transactions.complete;
+  // While Plaid is still collecting the history of a new link or account, look
+  // again a few times; its webhook usually gets there first and ends the wait.
   await c.query(
     `UPDATE connections SET status = CASE WHEN status = 'pending_disconnect' THEN status ELSE 'ok' END,
-            error_code = NULL, lease_until = NULL, products = $2, notices = $3,
-            refreshed_at = CASE WHEN $4 THEN refreshed_at ELSE now() END,
-            next_refresh_at = CASE WHEN $4 THEN next_refresh_at
-                                   WHEN $5 THEN now() + interval '5 minutes'
-                                   ELSE now() + interval '1 day' END
+            error_code = NULL, products = $2, notices = $3,
+            refreshed_at = CASE WHEN $4 THEN now() ELSE refreshed_at END,
+            fetch_at = CASE WHEN $4 AND $5 AND history_checks_left > 0
+                            THEN LEAST(fetch_at, now() + make_interval(mins => ($6::int[])[history_checks_left])) ELSE fetch_at END,
+            history_checks_left = CASE WHEN NOT $4 THEN history_checks_left
+                                       WHEN $5 THEN GREATEST(history_checks_left - 1, 0) ELSE 0 END
       WHERE id = $1`,
-    [connectionId, data.products, data.notices, manual, loading],
+    [connectionId, data.products, data.notices, whole, data.loading, HISTORY_WAITS],
   );
+}
+
+/**
+ * Makes the stored days of these accounts equal to what was fetched. Days outside
+ * the range and other accounts are left alone.
+ */
+async function storeWindow(c: pg.PoolClient, userId: string, w: Window): Promise<void> {
+  await c.query(
+    `DELETE FROM transactions t USING accounts a
+      WHERE a.id = t.account_id AND a.plaid_account_id = ANY ($1) AND t.date BETWEEN $2 AND $3
+        AND t.plaid_transaction_id <> ALL ($4)`,
+    [w.ids, w.start, w.end, w.transactions.map((t) => t.transaction_id)],
+  );
+  // A conflict is a transaction whose date moved into the range, or one that stayed.
+  await c.query(
+    `INSERT INTO transactions (user_id, account_id, plaid_transaction_id, amount_cents, currency, date, name,
+                               merchant_name, category, category_detail, pending)
+     SELECT $1, a.id, r.id, r.amount_cents, r.currency, r.date, r.name, r.merchant_name, r.category,
+            r.category_detail, r.pending
+       FROM jsonb_to_recordset($2::jsonb) AS r(id text, account text, amount_cents bigint, currency text,
+            date date, name text, merchant_name text, category text, category_detail text, pending boolean)
+       JOIN accounts a ON a.plaid_account_id = r.account
+     ON CONFLICT (plaid_transaction_id) DO UPDATE SET
+            account_id = EXCLUDED.account_id, amount_cents = EXCLUDED.amount_cents, currency = EXCLUDED.currency,
+            date = EXCLUDED.date, name = EXCLUDED.name, merchant_name = EXCLUDED.merchant_name,
+            category = EXCLUDED.category, category_detail = EXCLUDED.category_detail, pending = EXCLUDED.pending`,
+    [userId, json(w.transactions.map((t) => ({
+      id: t.transaction_id, account: t.account_id, amount_cents: toCents(t.amount),
+      currency: t.iso_currency_code ?? 'USD', date: t.date, name: t.name, merchant_name: t.merchant_name ?? null,
+      category: t.personal_finance_category?.primary ?? null,
+      category_detail: t.personal_finance_category?.detailed ?? null, pending: t.pending,
+    })))],
+  );
+  if (w.complete) {
+    await c.query(
+      'UPDATE accounts SET transactions_from = LEAST(transactions_from, $2::date) WHERE plaid_account_id = ANY ($1)',
+      [w.ids, w.start],
+    );
+  }
 }

@@ -1,0 +1,20 @@
+# Security updates come at once; other updates weekly, and only once a release is
+# a week old, because hijacked packages are usually found within days.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: [/server, /web]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      minor: { update-types: [minor, patch] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore: # stay on Node 22 until the code moves on
+      - { dependency-name: node, update-types: ["version-update:semver-major"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }

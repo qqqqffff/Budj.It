@@ -1,3 +1,4 @@
+import { decodeJwt } from 'jose';
 import type { Config } from './config.js';
 import { HttpError } from './errors.js';
 
@@ -71,5 +72,62 @@ export function createKeycloak(config: Config): Keycloak {
         code_challenge,
         code_challenge_method: 'S256',
       })}`,
+  };
+}
+
+/** Asks Keycloak which accounts are gone. */
+export interface Directory {
+  /**
+   * The IDs Keycloak does not have, and `askedAs`, the ID of our own service
+   * account there. Throws unless Keycloak gave a clear answer for every one.
+   */
+  missing(userIds: string[]): Promise<{ gone: string[]; askedAs: string }>;
+}
+
+/**
+ * Data is erased on these answers, so anything but a clear one stops the whole
+ * question: an error, a timeout, a redirect, an unexpected body. Budj.It's own
+ * service account must be found before and after, which rules out a wrong realm,
+ * a lost permission (403) and an empty or half-restored Keycloak.
+ */
+export function createDirectory(config: Config): Directory {
+  const kc = config.keycloak;
+  const ask = (url: string, init: RequestInit) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(8000) });
+
+  return {
+    async missing(userIds) {
+      const res = await ask(`${kc.internalUrl}/realms/${kc.realm}/protocol/openid-connect/token`, {
+        method: 'POST',
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: kc.clientId, client_secret: kc.clientSecret }),
+      });
+      if (!res.ok) throw new Error(`Keycloak refused the service account: ${res.status}`);
+      const { access_token } = (await res.json()) as { access_token: string };
+      const self = decodeJwt(access_token).sub;
+      if (!self) throw new Error('the service account token names no user');
+
+      const exists = async (id: string): Promise<boolean> => {
+        const answer = await ask(`${kc.internalUrl}/admin/realms/${kc.realm}/users/${id}`, {
+          headers: { authorization: `Bearer ${access_token}`, accept: 'application/json' },
+        });
+        const body = (await answer.json()) as { id?: string; error?: string };
+        if (answer.status === 200 && body.id === id) return true;
+        // A wrong path or realm is a 404 too, with other words.
+        if (answer.status === 404 && body.error === 'User not found') return false;
+        throw new Error(`Keycloak gave no clear answer about a user: ${answer.status}`);
+      };
+      const assertWorking = async () => {
+        if (!(await exists(self))) throw new Error('Keycloak does not find our own service account');
+      };
+
+      await assertWorking();
+      const gone: string[] = [];
+      for (let i = 0; i < userIds.length; i += 10) {
+        const batch = userIds.slice(i, i + 10);
+        const found = await Promise.all(batch.map(exists));
+        gone.push(...batch.filter((_, n) => !found[n]));
+      }
+      if (gone.length) await assertWorking();
+      return { gone, askedAs: self };
+    },
   };
 }

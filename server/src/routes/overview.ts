@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { withUser, type Db } from '../db.js';
 import { addDays } from '../money/dates.js';
 import { buildUpcoming, WINDOW_DAYS } from '../money/upcoming.js';
+import { REFRESHING } from '../plaid/manual.js';
 import { today } from '../validation.js';
 
 const CATEGORIES = [
@@ -31,7 +32,8 @@ export function overviewRoutes(db: Db): Router {
           WHERE NOT a.closed ORDER BY c.institution_name, a.name`,
       )).rows;
       return { accounts, upcoming: await upcoming(c, day, accounts), connections: (await c.query(
-        'SELECT id, institution_name, status, refreshed_at FROM connections ORDER BY institution_name')).rows };
+        `SELECT c.id, c.institution_name, c.status, c.refreshed_at, ${REFRESHING} AS refreshing
+           FROM connections c ORDER BY c.institution_name`)).rows };
     });
 
     const { accounts, connections } = data;

@@ -1,41 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { usePlaidLink } from 'react-plaid-link';
-import { api, ApiError, type Connection, type Institution } from '../api';
+import { api, ApiError, type CategoryKey, type Connection, type Institution } from '../api';
 import { MdWarningAmber } from 'react-icons/md';
-import { Badge, ConfirmModal, ErrorNote, Notice, PageSkeleton, Section, usePageTitle } from '../components/ui';
-import { accountLabel, ago } from '../format';
+import { RefreshButton } from '../components/RefreshButton';
+import { TermsDialog, useTermsAcceptance } from '../components/Terms';
+import { Badge, ConfirmModal, ErrorNote, Notice, PageSkeleton, Section, Updated, usePageTitle } from '../components/ui';
+import { accountLabel, ago, dateOf } from '../format';
+import { useMe } from '../me';
+import { expectMore, useConnections } from '../updates';
 
-/** One run of Plaid Link. Saved because some banks send the browser away and back. */
+/** One run of Plaid Link. */
 interface LinkRun {
   token: string;
   /** Set when repairing or changing an existing connection. */
   connection_id?: string;
 }
+type LinkRequest = { kind: string } | { connection_id: string; choose_accounts: boolean };
+
+// A run is saved because some banks send the browser away and back. In
+// localStorage: on a phone the bank's app can open the return page in a new tab,
+// which a run in sessionStorage would not reach. Other people may use this
+// browser next, so it only counts for the same user, and not for long.
 const SAVED = 'budjit.link';
-const save = (run: LinkRun | null) => (run ? localStorage.setItem(SAVED, JSON.stringify(run)) : localStorage.removeItem(SAVED));
-const saved = (): LinkRun | null => {
+const RUN_LASTS = 30 * 60_000;
+const forget = () => localStorage.removeItem(SAVED);
+const save = (run: LinkRun, username: string) => localStorage.setItem(SAVED, JSON.stringify({ run, username, at: Date.now() }));
+function saved(username: string | undefined): LinkRun | null {
   try {
-    return JSON.parse(localStorage.getItem(SAVED) ?? 'null');
+    const found = JSON.parse(localStorage.getItem(SAVED) ?? 'null');
+    const age = Date.now() - found.at;
+    if (username && found.username === username && age >= 0 && age < RUN_LASTS) return found.run;
   } catch {
-    return null;
+    // Nothing saved, or not readable.
   }
-};
+  forget();
+  return null;
+}
 
 function PlaidLink({ run, returned = false, onClose }: { run: LinkRun; returned?: boolean; onClose: (error?: unknown) => void }) {
   const queries = useQueryClient();
-  const onSuccess = useCallback(async (public_token: string | null) => {
-    try {
-      // Repairing keeps the same access token, so there is nothing to exchange.
-      if (run.connection_id) await api(`/connections/${run.connection_id}/reconnected`, { method: 'POST' });
-      else await api('/connections', { method: 'POST', body: { public_token } });
-      await queries.invalidateQueries();
+  const { mutate: finish } = useMutation({
+    // Repairing keeps the same access token, so there is nothing to exchange.
+    mutationFn: (public_token: string | null) => run.connection_id
+      ? api(`/connections/${run.connection_id}/reconnected`, { method: 'POST' })
+      : api('/connections', { method: 'POST', body: { public_token } }),
+    onSuccess: async () => {
+      await queries.invalidateQueries({ queryKey: ['connections'] }); // the rest follows (updates.ts)
       onClose();
-    } catch (err) {
-      onClose(err);
-    }
-  }, [run, queries, onClose]);
+    },
+    onError: (err) => {
+      // The session ended: keep the run for after signing in, which comes back to this page.
+      if (!(err instanceof ApiError && err.code === 'signed_out')) onClose(err);
+    },
+  });
+  const onSuccess = useCallback((public_token: string | null) => finish(public_token), [finish]);
   const { open, ready, error } = usePlaidLink({
     token: run.token,
     onSuccess,
@@ -57,28 +77,41 @@ export function Connections() {
   const [run, setRun] = useState<LinkRun | null>(null);
   const [removing, setRemoving] = useState<Connection | null>(null);
   const [linkError, setLinkError] = useState<unknown>(null);
-  const { data, error, refetch } = useQuery({
-    queryKey: ['connections'],
-    queryFn: async () => (await api<{ connections: Connection[] }>('/connections')).connections,
-    refetchInterval: (q) => (q.state.data?.some((c) => !c.refreshed_at && c.status === 'ok') ? 3000 : false),
-  });
+  /** What to link once the terms are accepted; the dialog is open while set. */
+  const [awaitingTerms, setAwaitingTerms] = useState<LinkRequest | null>(null);
+  const acceptance = useTermsAcceptance();
+  /** The connection that Plaid can't repair. */
+  const [broken, setBroken] = useState<string | null>(null);
+  const me = useMe();
+  const { data, error, refetch, dataUpdatedAt } = useConnections();
   const start = useMutation({
-    mutationFn: async (body: { kind: string } | { connection_id: string; choose_accounts: boolean }) => {
+    mutationFn: async (body: LinkRequest) => {
       const { link_token } = await api<{ link_token: string }>('/connections/link-token', { method: 'POST', body });
       return { token: link_token, connection_id: 'connection_id' in body ? body.connection_id : undefined };
     },
     onMutate: () => setLinkError(null),
     onSuccess: (next) => {
-      save(next);
+      save(next, me.data!.username);
       setRun(next);
     },
-    onError: setLinkError,
+    onError: async (err, body) => {
+      // The server decides: it also asks when the terms changed since this page loaded.
+      if (err instanceof ApiError && err.code === 'terms_required') setAwaitingTerms(body);
+      else if (err instanceof ApiError && err.code === 'relink_required' && 'connection_id' in body) {
+        await queries.invalidateQueries({ queryKey: ['connections'] }); // it counts as revoked now
+        setBroken(body.connection_id);
+      }
+      else setLinkError(err);
+    },
   });
+  /** Every way to link, repair or widen a connection goes through the terms first. */
+  const link = (body: LinkRequest) => (acceptance.data && !acceptance.data.accepted_at ? setAwaitingTerms(body) : start.mutate(body));
+  const closeTerms = useCallback(() => setAwaitingTerms(null), []);
   const remove = useMutation({
     mutationFn: (id: string) => api(`/connections/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
       setRemoving(null);
-      await queries.invalidateQueries();
+      await queries.invalidateQueries({ queryKey: ['connections'] }); // the rest follows (updates.ts)
     },
   });
   const closeRemove = useCallback(() => {
@@ -86,10 +119,18 @@ export function Connections() {
     remove.reset();
   }, [remove.reset]);
   const close = useCallback((err?: unknown) => {
-    save(null);
+    forget();
     setRun(null);
     setLinkError(err ?? null);
   }, []);
+  const refresh = async (id: string) => {
+    try {
+      await api(`/connections/${id}/refresh`, { method: 'POST' });
+      expectMore(queries);
+    } finally {
+      await queries.invalidateQueries({ queryKey: ['connections'] });
+    }
+  };
   const busy = start.isPending || run !== null;
 
   return (
@@ -105,7 +146,7 @@ export function Connections() {
             ['loan', 'Loan servicer', 'Student loans, mortgages and auto loans'],
             ['brokerage', 'Brokerage', 'Investment and retirement accounts'],
           ] as const).map(([kind, title, text]) => (
-            <button key={kind} disabled={busy} onClick={() => start.mutate({ kind })}
+            <button key={kind} disabled={busy} onClick={() => link({ kind })}
               className="cursor-pointer rounded-lg border border-gray-200 p-4 text-left transition-colors hover:border-blue-500 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50">
               <span className="block text-sm font-semibold text-gray-900">+ {title}</span>
               <span className="mt-1 block text-xs text-gray-500">{text}</span>
@@ -114,7 +155,9 @@ export function Connections() {
         </div>
         <Coverage />
         <p className="border-t border-gray-100 px-5 py-3 text-xs text-gray-500">
-          You sign in through Plaid. Budj.It never sees your bank password and can’t move money.
+          You sign in through Plaid. Budj.It never sees your bank password and can’t move money.{' '}
+          <Link to="/terms" className="link">Terms and conditions</Link>
+          {acceptance.data?.accepted_at && <> · Accepted {ago(acceptance.data.accepted_at)}</>}
         </p>
       </Section>
 
@@ -125,20 +168,44 @@ export function Connections() {
             <div className="space-y-4 p-5">
               {c.status === 'login_required' && <Notice>{c.institution_name} needs you to sign in again. Until then, Budj.It shows the last saved data.</Notice>}
               {c.status === 'pending_disconnect' && <Notice>This connection will expire soon. Sign in again to keep it working.</Notice>}
-              {c.status === 'error' && <Notice>The last update failed. Budj.It will try again automatically.</Notice>}
+              {c.status === 'error' && !c.refreshing && <Notice>The last update failed. The saved data is unchanged. Refresh to try now, or Budj.It tries again when you next open it.</Notice>}
+              {c.status === 'revoked' && broken !== c.id && (
+                <Notice>
+                  Permission for {c.institution_name} was withdrawn, at Plaid or at your bank. Nothing new is fetched
+                  {c.erase_after && <>, and the saved data will be erased on {dateOf(c.erase_after)}</>}. Reconnect to keep it, or remove it now.
+                </Notice>
+              )}
+              {broken === c.id && (
+                <Notice>This connection can’t be repaired. Link {c.institution_name} again and choose the same accounts: the new connection replaces this one.</Notice>
+              )}
               {c.notices.length > 0 && <p className="text-sm text-gray-600">Not provided by this institution: {c.notices.join(', ')}.</p>}
               <ul className="flex flex-wrap gap-2 empty:hidden">
                 {c.accounts.map((a) => <li key={a.id}><Badge>{accountLabel(a)}</Badge></li>)}
               </ul>
-              <div className="flex flex-wrap gap-2">
-                {c.status !== 'ok' && c.status !== 'error' &&
-                  <button className="btn-primary" disabled={busy} onClick={() => start.mutate({ connection_id: c.id, choose_accounts: false })}>Sign in again</button>}
-                <button className="btn-secondary" disabled={busy} onClick={() => start.mutate({ connection_id: c.id, choose_accounts: true })}>Choose accounts</button>
-                <button className="btn-secondary !text-red-600" onClick={() => setRemoving(c)}>Remove</button>
+              <div className="flex flex-wrap items-start gap-2">
+                {broken === c.id
+                  ? <button className="btn-primary" disabled={busy} onClick={() => link({ kind: kindOf(c) })}>Link again<Of bank={c} /></button>
+                  : ['login_required', 'pending_disconnect', 'revoked'].includes(c.status) &&
+                    <button className="btn-primary" disabled={busy} onClick={() => link({ connection_id: c.id, choose_accounts: false })}>{c.status === 'revoked' ? 'Reconnect' : 'Sign in again'}<Of bank={c} /></button>}
+                {c.status !== 'login_required' && c.status !== 'revoked' &&
+                  <div><RefreshButton refresh={() => refresh(c.id)} of={c.institution_name} cooldown={c.cooldown_seconds} since={dataUpdatedAt} updating={c.refreshing} /></div>}
+                {c.status !== 'revoked' &&
+                  <button className="btn-secondary" disabled={busy} onClick={() => link({ connection_id: c.id, choose_accounts: true })}>Choose accounts<Of bank={c} /></button>}
+                <button className="btn-secondary !text-red-600" onClick={() => setRemoving(c)}>Remove<Of bank={c} /></button>
               </div>
             </div>
           </Section>
         ))}
+      <p className="text-xs text-gray-500">
+        Budj.It updates when you open it, at most once a day, and when you refresh.{' '}
+        <Link to="/profile" className="link">Download or delete your data</Link>
+      </p>
+      {awaitingTerms && (
+        <TermsDialog onClose={closeTerms} onAccepted={() => {
+          setAwaitingTerms(null);
+          start.mutate(awaitingTerms);
+        }} />
+      )}
       {removing && (
         <ConfirmModal title={`Remove ${removing.institution_name}?`} action="Remove" pendingAction="Removing…"
           pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(removing.id)} onClose={closeRemove}>
@@ -150,11 +217,20 @@ export function Connections() {
   );
 }
 
+/** Names the bank in a button for people who can't see which card it is in. */
+const Of = ({ bank }: { bank: Connection }) => <span className="sr-only"> {bank.institution_name}</span>;
+
+/** What to ask Plaid for when linking the same institution anew. */
+function kindOf({ accounts }: Connection): string {
+  const only = (category: CategoryKey) => accounts.length > 0 && accounts.every((a) => a.category === category);
+  return only('installment') ? 'loan' : only('brokerage') ? 'brokerage' : 'bank';
+}
+
 function Status({ connection: c }: { connection: Connection }) {
+  if (c.status === 'revoked') return <Badge tone="danger"><MdWarningAmber aria-hidden />Permission withdrawn</Badge>;
   if (c.status === 'login_required') return <Badge tone="danger"><MdWarningAmber aria-hidden />Sign-in needed</Badge>;
-  if (c.status === 'pending_disconnect') return <Badge tone="warning"><MdWarningAmber aria-hidden />Expiring soon</Badge>;
-  if (!c.refreshed_at) return <>Loading…</>;
-  return <>Updated {ago(c.refreshed_at)}</>;
+  if (c.status === 'pending_disconnect') return <><span role="status">{c.refreshing && 'Updating… '}</span><Badge tone="warning"><MdWarningAmber aria-hidden />Expiring soon</Badge></>;
+  return <Updated at={c.refreshed_at} updating={c.refreshing} />;
 }
 
 /** Looks an institution up before linking: not every servicer shares loan details. */
@@ -196,10 +272,11 @@ function Coverage() {
 /** Where a bank's own site returns to (Plaid's redirect_uri); resumes the saved run. */
 export function PlaidReturn() {
   const navigate = useNavigate();
-  const [run] = useState(saved);
+  const me = useMe();
+  const [run] = useState(() => saved(me.data?.username));
   const [error, setError] = useState<unknown>(null);
   const close = useCallback((err?: unknown) => {
-    save(null);
+    forget();
     if (err) setError(err);
     else void navigate({ to: '/connections' });
   }, [navigate]);

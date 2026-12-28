@@ -1,27 +1,33 @@
 import { timingSafeEqual } from 'node:crypto';
 import { type RequestHandler } from 'express';
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from 'jose';
+import type pg from 'pg';
 import { sha256 } from '../crypto.js';
 import { withUser, type Db } from '../db.js';
 import { HttpError } from '../errors.js';
-import type { Plaid } from './client.js';
+import { accessWithdrawn, type Plaid } from './client.js';
+import { markRevoked } from './refresh.js';
 import type { Worker } from './worker.js';
 
+const KEY_CACHE_MS = 24 * 3_600_000;
+
 /** Proves a webhook came from Plaid: ES256 JWT, at most 5 minutes old, bound to the body. */
-export function createWebhookVerifier(plaid: Plaid) {
-  const keys = new Map<string, JWK>();
+export function createWebhookVerifier(plaid: Plaid, now: () => number = Date.now) {
+  // Plaid retires keys, so one is only trusted for a day before asking again.
+  const keys = new Map<string, { jwk: JWK; expiredAt: number | null; fetchedAt: number }>();
   return async (jwt: string | undefined, body: Buffer): Promise<void> => {
     try {
       const { alg, kid } = decodeProtectedHeader(jwt ?? '');
       if (alg !== 'ES256' || !kid) throw new Error('unexpected header');
-      let jwk = keys.get(kid);
-      if (!jwk) {
+      let key = keys.get(kid);
+      if (!key || now() - key.fetchedAt > KEY_CACHE_MS) {
         const { data } = await plaid.webhookVerificationKeyGet({ key_id: kid });
-        jwk = data.key as unknown as JWK;
+        key = { jwk: data.key as unknown as JWK, expiredAt: data.key.expired_at, fetchedAt: now() };
         if (keys.size >= 20) keys.clear();
-        keys.set(kid, jwk);
+        keys.set(kid, key);
       }
-      const { payload } = await jwtVerify(jwt!, await importJWK(jwk, 'ES256'), {
+      if (key.expiredAt && key.expiredAt * 1000 <= now()) throw new Error('retired key');
+      const { payload } = await jwtVerify(jwt!, await importJWK(key.jwk, 'ES256'), {
         algorithms: ['ES256'], maxTokenAge: '5 min',
       });
       const claimed = Buffer.from(String(payload.request_body_sha256), 'hex');
@@ -37,6 +43,7 @@ interface Payload {
   webhook_type?: string;
   webhook_code?: string;
   item_id?: string;
+  account_id?: string;
   error?: { error_code?: string } | null;
 }
 
@@ -48,35 +55,73 @@ export function webhookHandler(db: Db, plaid: Plaid, worker: Worker): RequestHan
     await verify(req.get('plaid-verification'), body);
     const event = JSON.parse(body.toString('utf8')) as Payload;
     const { rows } = await db.query('SELECT connection_owner($1) AS user_id', [event.item_id ?? '']);
-    if (rows[0]?.user_id) {
-      const change = effect(event);
-      if (change) {
-        await withUser(db, rows[0].user_id, (c) => c.query(`UPDATE connections SET ${change} WHERE plaid_item_id = $1`, [event.item_id]));
-        worker.kick();
-      }
+    const userId = rows[0]?.user_id as string | null;
+    if (userId) {
+      await withUser(db, userId, async (c) => {
+        const { rows: [connection] } = await c.query('SELECT id FROM connections WHERE plaid_item_id = $1 FOR UPDATE', [event.item_id]);
+        if (connection) await apply(c, event, userId, connection.id);
+      });
+      worker.kick();
     }
     res.status(200).end();
   };
 }
 
-function effect(event: Payload): string | null {
-  if (event.webhook_type === 'TRANSACTIONS' && event.webhook_code === 'SYNC_UPDATES_AVAILABLE') {
-    // Outside the first load and manual refreshes, data changes once a day.
-    return 'next_refresh_at = CASE WHEN accept_updates_until > now() THEN now() ELSE next_refresh_at END';
+async function apply(c: pg.PoolClient, event: Payload, userId: string, connectionId: string): Promise<void> {
+  // Once permission is withdrawn, only the user can bring a connection back.
+  const update = (change: string) =>
+    c.query(`UPDATE connections SET ${change} WHERE id = $1 AND status <> 'revoked'`, [connectionId]);
+
+  if (event.webhook_type === 'TRANSACTIONS') {
+    // Data may only be fetched for someone who is around: just after linking,
+    // reconnecting or a refresh they asked for. The next visit gets the rest.
+    const queue = (also = '') => c.query(
+      `UPDATE connections SET fetch_at = now() ${also}
+        WHERE id = $1 AND accept_updates_until > now() AND status NOT IN ('login_required', 'revoked')`,
+      [connectionId],
+    );
+    switch (event.webhook_code) {
+      case 'HISTORICAL_UPDATE': // everything Plaid will ever have for this link is ready
+        await queue(', history_checks_left = 0');
+        return;
+      case 'INITIAL_UPDATE':
+      case 'DEFAULT_UPDATE':
+      case 'TRANSACTIONS_REMOVED':
+        await queue();
+        return;
+      // SYNC_UPDATES_AVAILABLE still comes for banks linked when /transactions/sync
+      // was in use, but only repeats the ones above.
+      default:
+        return;
+    }
   }
-  if (event.webhook_type !== 'ITEM') return null;
+  if (event.webhook_type !== 'ITEM') return;
   switch (event.webhook_code) {
     case 'ERROR':
-      return event.error?.error_code === 'ITEM_LOGIN_REQUIRED'
-        ? "status = 'login_required', error_code = 'ITEM_LOGIN_REQUIRED'" : null;
+      if (accessWithdrawn(event.error?.error_code)) await markRevoked(c, userId, connectionId);
+      else if (event.error?.error_code === 'ITEM_LOGIN_REQUIRED') {
+        await update("status = 'login_required', error_code = 'ITEM_LOGIN_REQUIRED', fetch_at = NULL");
+      }
+      return;
     case 'USER_PERMISSION_REVOKED':
-      return "status = 'login_required', error_code = 'USER_PERMISSION_REVOKED'";
+      await markRevoked(c, userId, connectionId);
+      return;
+    case 'USER_ACCOUNT_REVOKED':
+      if (typeof event.account_id !== 'string') return;
+      // Remembered, because a fetch may be running and Plaid may still list the account.
+      await c.query(
+        `UPDATE connections SET revoked_account_ids = array_append(revoked_account_ids, $2)
+          WHERE id = $1 AND $2 <> ALL (revoked_account_ids)`,
+        [connectionId, event.account_id],
+      );
+      await c.query('DELETE FROM accounts WHERE connection_id = $1 AND plaid_account_id = $2', [connectionId, event.account_id]);
+      return;
     case 'PENDING_DISCONNECT':
     case 'PENDING_EXPIRATION':
-      return "status = 'pending_disconnect'";
-    case 'LOGIN_REPAIRED':
-      return "status = 'ok', error_code = NULL, next_refresh_at = now()";
-    default:
-      return null;
+      await update("status = 'pending_disconnect'");
+      return;
+    case 'LOGIN_REPAIRED': // fetched at the next visit
+      await update("status = 'ok', error_code = NULL");
+      return;
   }
 }

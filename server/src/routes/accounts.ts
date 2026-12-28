@@ -1,14 +1,14 @@
-import { type Response, Router } from 'express';
+import { Router } from 'express';
 import type pg from 'pg';
 import { z } from 'zod';
 import { withUser, type Db } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
 import { monthlyInterest, payoff } from '../money/payoff.js';
-import { ReconnectNeeded, refreshConnection, type RefreshDeps } from '../plaid/refresh.js';
-import { cents, id, today } from '../validation.js';
+import { perUser } from '../limits.js';
+import { ACCOUNT_COOLDOWN, answered, lockConnection, REFRESHING, reserveRefresh, takeLease } from '../plaid/manual.js';
+import { loadOlder, oldestAllowed, refreshConnection, type RefreshDeps, TRANSACTION_TYPES, utcToday } from '../plaid/refresh.js';
+import { cents, date, id, today } from '../validation.js';
 import { ACCOUNT_COLUMNS, OWED, upcoming } from './overview.js';
-
-export const COOLDOWN_SECONDS = 5 * 60;
 
 export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router {
   const router = Router();
@@ -53,58 +53,84 @@ export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router 
   router.post('/:id/refresh', async (req, res) => {
     if (!refresh) throw new HttpError(503, 'bank linking is not configured');
     const accountId = id.parse(req.params.id);
-    const account = await withUser(db, req.userId, (c) => reserveRefresh(c, accountId, res));
-    try {
-      await refreshConnection(refresh, req.userId, account.connection_id, { id: accountId, plaidId: account.plaid_account_id });
-    } catch (err) {
-      if (err instanceof ReconnectNeeded) throw new HttpError(409, 'your bank needs you to sign in again');
-      throw new HttpError(424, 'your bank could not be reached; the last saved data is unchanged');
-    }
+    const account = await withUser(db, req.userId, async (c) => {
+      const found = await findOpen(c, accountId);
+      await reserveRefresh(c, res, found.connection_id, accountId);
+      return found;
+    });
+    await answered(refreshConnection(refresh, req.userId, account.connection_id, { manual: true, onlyPlaidId: account.plaid_account_id }));
     res.json(await withUser(db, req.userId, (c) => detail(c, accountId, today(req))));
+  });
+
+  /** Everything stored from `from` on, or all of it. */
+  router.get('/:id/transactions', async (req, res) => {
+    const accountId = id.parse(req.params.id);
+    const { from } = z.object({ from: date.optional() }).parse(req.query);
+    res.json(await withUser(db, req.userId, (c) => stored(c, accountId, refresh !== undefined, from)));
+  });
+
+  /** "Load older": 90 more days for this account, then everything stored. */
+  router.post('/:id/history', perUser(40, 3_600_000), async (req, res) => {
+    if (!refresh) throw new HttpError(503, 'bank linking is not configured');
+    const accountId = id.parse(req.params.id);
+    const account = await withUser(db, req.userId, async (c) => {
+      const { connection_id } = await findOpen(c, accountId);
+      await lockConnection(c, connection_id);
+      const found = await findOpen(c, accountId); // again, now that nothing can change it
+      if (!found.transactions_from || !TRANSACTION_TYPES.includes(found.type)) {
+        throw new HttpError(409, 'older transactions are not available for this account yet');
+      }
+      if (found.transactions_from <= oldestAllowed(utcToday())) return null; // nothing older is kept
+      await takeLease(c, connection_id);
+      return { ...found, transactions_from: found.transactions_from };
+    });
+    if (account) await answered(loadOlder(refresh, req.userId, account));
+    res.json(await withUser(db, req.userId, (c) => stored(c, accountId, true)));
   });
 
   return router;
 }
 
-/** Checks the cooldown and starts it in one locked step, so parallel clicks can't both pass. */
-async function reserveRefresh(c: pg.PoolClient, accountId: string, res: Response) {
+async function findOpen(c: pg.PoolClient, accountId: string) {
   const { rows } = await c.query(
-    `SELECT a.connection_id, a.plaid_account_id, c.status, c.lease_until > now() AS busy,
-            CEIL(EXTRACT(EPOCH FROM a.manual_refreshed_at + make_interval(secs => $2) - now()))::int AS wait
-       FROM accounts a JOIN connections c ON c.id = a.connection_id
-      WHERE a.id = $1 AND NOT a.closed FOR UPDATE OF a, c`,
-    [accountId, COOLDOWN_SECONDS],
+    'SELECT connection_id, plaid_account_id, type, transactions_from FROM accounts WHERE id = $1 AND NOT closed', [accountId]);
+  if (!rows[0]) throw notFound();
+  return rows[0] as { connection_id: string; plaid_account_id: string; type: string; transactions_from: string | null };
+}
+
+const TRANSACTION_COLUMNS = 'id, date, name, merchant_name, amount_cents, category, pending, currency';
+const NEWEST_FIRST = 'ORDER BY date DESC, pending DESC, name';
+
+async function stored(c: pg.PoolClient, accountId: string, canFetch: boolean, from?: string) {
+  const { rows: [account] } = await c.query(
+    `SELECT a.type, a.closed, a.transactions_from, c.status FROM accounts a JOIN connections c ON c.id = a.connection_id WHERE a.id = $1`,
+    [accountId],
   );
-  const row = rows[0];
-  if (!row) throw notFound();
-  if (row.wait > 0) {
-    res.set('Retry-After', String(row.wait));
-    throw new HttpError(429, 'this account was refreshed less than 5 minutes ago');
-  }
-  if (row.status === 'login_required') throw new HttpError(409, 'your bank needs you to sign in again');
-  if (row.busy) throw new HttpError(409, 'a refresh is already running');
-  await c.query('UPDATE accounts SET manual_refreshed_at = now() WHERE id = $1', [accountId]);
-  await c.query(
-    `UPDATE connections SET lease_until = now() + interval '5 minutes', accept_updates_until = now() + interval '15 minutes'
-      WHERE id = $1`,
-    [row.connection_id],
+  if (!account) throw notFound();
+  const { rows: transactions } = await c.query(
+    `SELECT ${TRANSACTION_COLUMNS} FROM transactions WHERE account_id = $1 AND ($2::date IS NULL OR date >= $2) ${NEWEST_FIRST}`,
+    [accountId, from ?? null],
   );
-  return row as { connection_id: string; plaid_account_id: string };
+  return {
+    transactions,
+    stored_from: account.transactions_from as string | null,
+    older_available: canFetch && !account.closed && TRANSACTION_TYPES.includes(account.type)
+      && !['login_required', 'revoked'].includes(account.status)
+      && account.transactions_from !== null && account.transactions_from > oldestAllowed(utcToday()),
+  };
 }
 
 async function detail(c: pg.PoolClient, accountId: string, day: string) {
   const account = (await c.query(
-    `SELECT ${ACCOUNT_COLUMNS}, c.notices,
-            GREATEST(CEIL(EXTRACT(EPOCH FROM a.manual_refreshed_at + make_interval(secs => $2) - now())), 0)::int AS cooldown_seconds,
-            c.next_refresh_at
+    `SELECT ${ACCOUNT_COLUMNS}, c.notices, ${ACCOUNT_COOLDOWN} AS cooldown_seconds, ${REFRESHING} AS refreshing
        FROM accounts a JOIN connections c ON c.id = a.connection_id WHERE a.id = $1`,
-    [accountId, COOLDOWN_SECONDS],
+    [accountId],
   )).rows[0];
   if (!account) throw notFound();
 
   const transactions = (await c.query(
-    `SELECT id, date, name, merchant_name, amount_cents, category, pending, currency FROM transactions
-      WHERE account_id = $1 AND date >= date_trunc('month', $2::date) ORDER BY date DESC, pending DESC, name`,
+    `SELECT ${TRANSACTION_COLUMNS} FROM transactions
+      WHERE account_id = $1 AND date >= date_trunc('month', $2::date) ${NEWEST_FIRST}`,
     [accountId, day],
   )).rows;
   const history = (await c.query(
@@ -123,10 +149,10 @@ async function detail(c: pg.PoolClient, accountId: string, day: string) {
 
   const sum = (test: (n: number) => boolean) =>
     transactions.filter((t) => test(t.amount_cents)).reduce((total, t) => total + Math.abs(t.amount_cents), 0);
-  const { cooldown_seconds, next_refresh_at, notices, ...rest } = account;
+  const { cooldown_seconds, refreshing, notices, ...rest } = account;
   return {
     account: rest,
-    refresh: { cooldown_seconds, next_scheduled_at: next_refresh_at, notices },
+    refresh: { cooldown_seconds, refreshing, notices },
     deltas: await deltas(c, account, day),
     month: { money_out_cents: sum((n) => n > 0), money_in_cents: sum((n) => n < 0), transactions },
     history,

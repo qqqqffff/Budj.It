@@ -1,0 +1,15 @@
+# gitleaks' own rules, plus the secrets of deploy/.env and the backup key.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "budjit-setting"
+description = "A secret from deploy/.env or server/.env"
+regex = '''(?:BUDJIT_(?:DB_PASSWORD|KEYCLOAK_SECRET|TOKEN_KEY|PLAID_SECRET|PLAID_SANDBOX_SECRET)|HANDOFF_BUDJIT_SECRET|HANDOFF_SECRET|TOKEN_ENCRYPTION_KEY|PLAID_SECRET|KEYCLOAK_CLIENT_SECRET)[ \t]*=[ \t]*['"]?([A-Za-z0-9+/=_-]{16,})'''
+secretGroup = 1
+entropy = 3
+
+[[rules]]
+id = "age-private-key"
+description = "The private key that opens the backups"
+regex = '''AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{40,}'''

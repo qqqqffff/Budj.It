@@ -1,6 +1,7 @@
-import { type ReactNode, useEffect, useId, useRef } from 'react';
+import { type ReactNode, type RefObject, useEffect, useId, useRef } from 'react';
 import { MdCheckCircle, MdErrorOutline, MdInfoOutline, MdWarningAmber } from 'react-icons/md';
 import { ApiError } from '../api';
+import { ago } from '../format';
 
 /** Tab title in the platform's `<Page> · <App>` form (§6.2). Never put account data in it. */
 export function usePageTitle(page: string) {
@@ -57,6 +58,7 @@ export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void
   return (
     <Banner tone="danger">
       {error instanceof ApiError ? error.message : 'Something went wrong.'}
+      {error instanceof ApiError && error.retryAfter !== null && ` You can try again in ${Math.ceil(error.retryAfter / 60)} min.`}
       {retry && <button onClick={retry} className="ml-3 cursor-pointer font-medium underline">Try again</button>}
     </Banner>
   );
@@ -74,15 +76,27 @@ export function Badge({ tone = 'neutral', children }: { tone?: keyof typeof BADG
   return <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${BADGE[tone]}`}>{children}</span>;
 }
 
-export function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+/** With an `id` the section can be linked to and given focus. */
+export function Section({ id, title, aside, children }: { id?: string; title: string; aside?: ReactNode; children: ReactNode }) {
+  const heading = useId();
   return (
-    <section className="card">
+    <section id={id} tabIndex={id ? -1 : undefined} aria-labelledby={heading} className="card scroll-mt-20">
       <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-gray-100 px-5 py-4">
-        <h2 className="text-base font-semibold text-gray-900">{title}</h2>
+        <h2 id={heading} className="text-base font-semibold text-gray-900">{title}</h2>
         {aside && <div className="text-sm text-gray-500">{aside}</div>}
       </header>
       {children}
     </section>
+  );
+}
+
+/** How old the data is, or that newer data is on its way. */
+export function Updated({ at, updating }: { at: string | null; updating: boolean }) {
+  return (
+    <>
+      <span role="status">{updating && 'Updating…'}</span>
+      {!updating && (at ? `Updated ${ago(at)}` : 'No data yet')}
+    </>
   );
 }
 
@@ -96,9 +110,44 @@ export function Fact({ label, children, note }: { label: string; children: React
   );
 }
 
+/** What every modal needs: Esc closes it, Tab stays inside, and focus and scrolling return to the page after it. */
+export function useDialog(dialog: RefObject<HTMLElement | null>, onClose: () => void, start: RefObject<HTMLElement | null> = dialog) {
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    start.current?.focus();
+    return () => {
+      document.body.style.overflow = overflow;
+      opener?.focus();
+    };
+  }, [start]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Tab' || !dialog.current) return;
+      const stops = [...dialog.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]')];
+      const [first, last] = [stops[0], stops.at(-1)];
+      const at = document.activeElement;
+      if (!first || !dialog.current.contains(at)) {
+        e.preventDefault();
+        (first ?? dialog.current).focus();
+      } else if (e.shiftKey && (at === first || at === dialog.current)) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [dialog, onClose]);
+}
+
 /**
  * Confirms a destructive action in a modal that names the object (§5). The
- * safe choice has focus; Esc and the scrim cancel.
+ * safe choice has focus; Esc and the scrim cancel, until the action has started.
  */
 export function ConfirmModal({ title, children, action, pendingAction = 'Working…', pending = false, error, onConfirm, onClose }: {
   title: string;
@@ -112,26 +161,23 @@ export function ConfirmModal({ title, children, action, pendingAction = 'Working
   onClose: () => void;
 }) {
   const heading = useId();
-  const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    cancel.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      opener?.focus();
-    };
-  }, [onClose]);
+  const text = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const safe = useRef<HTMLButtonElement>(null);
+  const cancel = () => {
+    if (!pending) onClose();
+  };
+  useDialog(dialog, cancel, safe);
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-labelledby={heading} className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={heading} aria-describedby={text}
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-xl bg-white p-6 shadow-xl outline-none">
         <h2 id={heading} className="text-base font-semibold text-gray-900">{title}</h2>
-        <div className="mt-2 text-sm text-gray-600">{children}</div>
+        <div id={text} className="mt-2 text-sm text-gray-600">{children}</div>
         {error ? <div className="mt-4"><ErrorNote error={error} /></div> : null}
         <div className="mt-6 flex justify-end gap-2">
-          <button ref={cancel} className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button ref={safe} className="btn-secondary" disabled={pending} onClick={cancel}>Cancel</button>
           <button className="btn-danger" disabled={pending} onClick={onConfirm}>{pending ? pendingAction : action}</button>
         </div>
       </div>

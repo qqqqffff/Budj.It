@@ -104,7 +104,7 @@ describe('budgets and goals', { skip }, () => {
   test('export and delete only touch the caller', async () => {
     await call(BOB, 'POST', '/budgets', budget);
     assert.equal((await call(ALICE, 'GET', '/me/export')).body.goals.length, 1);
-    assert.equal((await call(ALICE, 'DELETE', '/me')).status, 204);
+    assert.equal((await call(ALICE, 'DELETE', '/me')).status, 200);
     const after = (await call(ALICE, 'GET', '/me/export')).body;
     assert.ok(Object.values(after).every((rows) => (rows as unknown[]).length === 0));
     assert.equal((await call(BOB, 'GET', '/budgets')).body.budgets.length, 1);

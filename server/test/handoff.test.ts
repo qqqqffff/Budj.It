@@ -3,6 +3,8 @@ import { after, before, describe, test } from 'node:test';
 import { safeNext } from '../src/routes/auth.js';
 import { ALICE, APOLLO_LOGIN, type Harness, ORIGIN, skip, startHarness } from './harness.js';
 
+const SETUP_URL = 'https://apollo.test/client/profile?section=mfa&return=https%3A%2F%2Fbudjit.test%2Fapi%2Fv1%2Fauth%2Fstart%3Fnext%3D%2F';
+
 describe('safeNext', () => {
   test('keeps paths of this site, drops everything else', () => {
     assert.equal(safeNext('/accounts/abc?x=1'), '/accounts/abc?x=1');
@@ -60,7 +62,8 @@ describe('sign-in through Apollo SFS', { skip }, () => {
     assert.ok(cookies.some((c) => c.startsWith('budjit_handoff=;')), 'flow cookie cleared');
     const cookie = session.split(';')[0]!;
     const me = await (await get('/auth/me', cookie)).json();
-    assert.deepEqual(me, { username: 'alice', is_admin: true, is_premium: true, bank_linking: true });
+    assert.deepEqual(me, { username: 'alice', is_admin: true, is_premium: true, bank_linking: true, plaid_env: 'sandbox',
+      mfa: { state: 'off', setup_url: SETUP_URL } });
     // The same code again, even with a fresh flow, is refused.
     const again = await start();
     assert.equal((await backWith(again.back, 'code-1', again.flow)).headers.get('location'), '/login?error=handoff');

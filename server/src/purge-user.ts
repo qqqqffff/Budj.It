@@ -1,5 +1,5 @@
 // node dist/purge-user.js <keycloak-sub>: unlinks a user's banks and deletes their data.
-// For accounts deleted in Apollo SFS, which does not know about Budj.It.
+// For accounts deleted in Apollo SFS when ACCOUNT_DELETION_CHECK is off or has stopped itself.
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
 import { createPlaid } from './plaid/client.js';
@@ -13,6 +13,6 @@ if (!userId.success) {
 }
 const config = loadConfig();
 const db = createPool(config.databaseUrl);
-await purgeUser(db, config.tokenKey, config.plaid && createPlaid(config.plaid), userId.data);
+await purgeUser(db, config.tokenKeys, config.plaid && createPlaid(config.plaid), userId.data, { event: 'account_deleted' });
 await db.end();
 console.log('done');

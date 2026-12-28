@@ -1,0 +1,113 @@
+# Tests, builds and security checks. Weekly as well, because new vulnerabilities
+# are published for packages that have not changed.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+# Actions are pinned by commit, because a tag can be moved. Dependabot updates both.
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine # the version Apollo SFS runs
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # throwaway, on this runner only
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      # Database suites skip themselves without a database, and the test run
+      # still passes and counts them as 0 skipped. Here that is a failure.
+      - name: Tests, none skipped
+        shell: bash # adds pipefail, so a failure is not lost in the pipe
+        env:
+          TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+        run: |
+          npm test | tee "$RUNNER_TEMP/tests.log"
+          if grep '# SKIP' "$RUNNER_TEMP/tests.log"; then echo "::error::tests were skipped"; exit 1; fi
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci --ignore-scripts
+      - run: npm run build # type checks first
+
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: List of everything that ships (SBOM)
+        run: |
+          for app in server web; do
+            npm --prefix "$app" ci --ignore-scripts
+            (cd "$app" && npm sbom --omit dev --sbom-format cyclonedx) >"sbom-$app.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: sbom, path: "sbom-*.json", retention-days: 90 }
+      - name: Known vulnerabilities
+        run: |
+          failed=0
+          for app in server web; do (cd "$app" && npm audit --omit=dev --audit-level=high) || failed=1; done
+          exit "$failed"
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 } # the whole history
+      - name: Secrets in the code or its history
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  gitleaks.tgz" | sha256sum -c
+          tar -xzf gitleaks.tgz gitleaks
+          ./gitleaks git --redact --no-banner --config "$GITHUB_WORKSPACE/.github/gitleaks.toml" "$GITHUB_WORKSPACE"
+
+  deploy-scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: for file in deploy/*.sh; do bash -n "$file"; done
+      - run: shellcheck deploy/*.sh # part of the runner image

@@ -1,13 +1,16 @@
 import { timingSafeEqual } from 'node:crypto';
-import { type RequestHandler, type Response, Router } from 'express';
+import { type Request, type RequestHandler, type Response, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { type Handoff, HandoffRejected } from '../apollo.js';
-import { assertAllowed, assertSameOrigin, type TokenVerifier } from '../auth.js';
+import { assertAllowed, assertSameOrigin, type Identity, type SignedIn, type TokenVerifier } from '../auth.js';
 import type { Config } from '../config.js';
 import { open, randomToken, seal, sha256 } from '../crypto.js';
-import { HttpError } from '../errors.js';
+import type { Db } from '../db.js';
+import { describeError, HttpError } from '../errors.js';
+import { recordEvent } from '../events.js';
 import { GrantRejected, type Keycloak, type Tokens } from '../keycloak.js';
+import { MFA_MAX_AGE, mfaState } from '../mfa.js';
 import { readCookie, type Sessions } from '../sessions.js';
 
 const login = z.object({ username: z.string().trim().min(1).max(254), password: z.string().min(1).max(1024) });
@@ -32,18 +35,28 @@ const same = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-export function authRoutes(
-  config: Config,
-  keycloak: Keycloak,
-  sessions: Sessions,
-  verify: TokenVerifier,
-  authed: RequestHandler,
-  handoff?: Handoff,
-): Router {
+export interface AuthRouteDeps {
+  config: Config;
+  db: Db;
+  keycloak: Keycloak;
+  sessions: Sessions;
+  verify: TokenVerifier;
+  /** requireAuth that lets a missing second factor through: only for /me and signing out. */
+  signedIn: RequestHandler;
+  handoff?: Handoff;
+}
+
+export function authRoutes({ config, db, keycloak, sessions, verify, signedIn, handoff }: AuthRouteDeps): Router {
   const router = Router();
   const attempts = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false });
   const handoffs = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
   const secure = config.publicUrl.startsWith('https://');
+
+  /** Records a refused sign-in; the limits above bound how many one address can cause. */
+  const refused = async (req: Request, who?: Identity) => {
+    await recordEvent(db, { event: 'sign_in_refused', userId: who?.userId, ip: req.ip })
+      .catch((err) => console.error('could not record a refused sign-in:', describeError(err)));
+  };
 
   /** What the sign-in page offers: Apollo's login page, or (in development) its own form. */
   router.get('/options', (_req, res) => {
@@ -60,13 +73,17 @@ export function authRoutes(
       return;
     }
     const state = randomToken();
-    const flow = seal(config.tokenKey, JSON.stringify({ state, next }), 'handoff-flow').toString('base64url');
+    const flow = seal(config.tokenKeys, 'cookie', JSON.stringify({ state, next }), 'handoff-flow').toString('base64url');
     // Lax: the browser arrives back from apollo-sfs.com by a top-level navigation.
     res.cookie(HANDOFF_COOKIE, flow, { httpOnly: true, secure, sameSite: 'lax', path: FLOW_PATH, maxAge: HANDOFF_TTL });
     const back = new URL('/api/v1/auth/handoff', config.publicUrl);
     back.searchParams.set('state', state);
     const to = new URL(config.handoff.loginUrl);
     to.searchParams.set('return', back.toString());
+    if (config.mfaRequired) {
+      to.searchParams.set('mfa', 'required');
+      to.searchParams.set('mfa_max_age', String(MFA_MAX_AGE));
+    }
     res.redirect(to.toString());
   });
 
@@ -75,17 +92,25 @@ export function authRoutes(
     router.get('/handoff', handoffs, async (req, res) => {
       const sealed = readCookie(req, HANDOFF_COOKIE);
       res.clearCookie(HANDOFF_COOKIE, { path: FLOW_PATH });
+      let who: SignedIn | undefined;
       try {
         const { code, state } = req.query;
         if (!sealed || typeof code !== 'string' || typeof state !== 'string') throw new HandoffRejected('incomplete sign-in');
-        const flow = JSON.parse(open(config.tokenKey, Buffer.from(sealed, 'base64url'), 'handoff-flow'));
+        const flow = JSON.parse(open(config.tokenKeys, 'cookie', Buffer.from(sealed, 'base64url'), 'handoff-flow'));
         // Without this, someone could send a victim their own code (login CSRF).
         if (typeof flow.state !== 'string' || !same(state, flow.state)) throw new HandoffRejected('state mismatch');
-        const who = await handoff.redeem(code);
+        who = await handoff.redeem(code);
+        // While the check is off, what Apollo says about it is not kept either.
+        if (!config.mfaRequired) who.mfa = undefined;
         assertAllowed(config, who);
-        await sessions.createFromIdentity(res, who, seconds);
-        res.redirect(safeNext(flow.next));
+        const mfa = mfaState(config.mfaRequired, who.mfa);
+        // Apollo was just asked for the second factor. Asking again by itself could
+        // send the browser round in circles, so stop where the user can see why.
+        if (mfa === 'sign_in_required') throw new HttpError(403, 'no recent second factor', 'mfa_sign_in_required');
+        await sessions.createFromIdentity(req, res, who, seconds);
+        res.redirect(mfa === 'setup_required' ? '/profile#mfa' : safeNext(flow.next));
       } catch (err) {
+        if (!unavailable(err)) await refused(req, who);
         fail(res, err, 'handoff');
       }
     });
@@ -93,12 +118,13 @@ export function authRoutes(
     // Budj.It's own sign-in, for development without Apollo. In production the
     // website signs in only through Apollo's login page.
     /** Checks access before creating a session, so a refused user never holds one. */
-    const admit = async (tokens: Tokens) => {
+    const admit = async (req: Request, tokens: Tokens) => {
       const who = await verify(tokens.access_token, [config.keycloak.clientId]);
       try {
         assertAllowed(config, who);
       } catch (err) {
         await keycloak.logout(tokens.refresh_token).catch(() => {});
+        await refused(req, who);
         throw err;
       }
     };
@@ -110,11 +136,12 @@ export function authRoutes(
       try {
         tokens = await keycloak.password(body.username, body.password);
       } catch (err) {
-        if (err instanceof GrantRejected) throw new HttpError(401, 'wrong username or password');
-        throw err;
+        if (!(err instanceof GrantRejected)) throw err;
+        await refused(req);
+        throw new HttpError(401, 'wrong username or password');
       }
-      await admit(tokens);
-      const who = await sessions.create(res, tokens);
+      await admit(req, tokens);
+      const who = await sessions.create(req, res, tokens);
       res.json({ username: who.username });
     });
 
@@ -125,7 +152,7 @@ export function authRoutes(
       if (!PROVIDERS.includes(provider)) throw new HttpError(404, 'not found');
       const state = randomToken();
       const verifier = randomToken();
-      const flow = seal(config.tokenKey, JSON.stringify({ state, verifier }), 'oidc-flow').toString('base64url');
+      const flow = seal(config.tokenKeys, 'cookie', JSON.stringify({ state, verifier }), 'oidc-flow').toString('base64url');
       res.cookie(FLOW_COOKIE, flow, { httpOnly: true, secure, sameSite: 'lax', path: FLOW_PATH, maxAge: 600_000 });
       res.redirect(keycloak.authorizeUrl(provider, state, sha256(verifier).toString('base64url')));
     });
@@ -135,13 +162,15 @@ export function authRoutes(
       res.clearCookie(FLOW_COOKIE, { path: FLOW_PATH });
       try {
         if (!sealed || typeof req.query.code !== 'string') throw new Error('incomplete sign-in');
-        const flow = JSON.parse(open(config.tokenKey, Buffer.from(sealed, 'base64url'), 'oidc-flow'));
+        const flow = JSON.parse(open(config.tokenKeys, 'cookie', Buffer.from(sealed, 'base64url'), 'oidc-flow'));
         if (req.query.state !== flow.state) throw new Error('state mismatch');
         const tokens = await keycloak.code(req.query.code, flow.verifier);
-        await admit(tokens);
-        await sessions.create(res, tokens);
+        await admit(req, tokens);
+        await sessions.create(req, res, tokens);
         res.redirect('/');
       } catch (err) {
+        // admit() has already recorded the ones it denied.
+        if (!denied(err) && !unavailable(err)) await refused(req);
         fail(res, err, 'social');
       }
     });
@@ -153,25 +182,42 @@ export function authRoutes(
     res.status(204).end();
   });
 
-  router.get('/me', authed, (req, res) => {
+  router.post('/logout-everywhere', signedIn, async (req, res) => {
+    await sessions.destroyAll(req, res);
+    res.status(204).end();
+  });
+
+  // Where Apollo's setup page comes back to: a new sign-in, which reports the new factor.
+  const setup = config.handoff?.mfaSetupUrl ? new URL(config.handoff.mfaSetupUrl) : null;
+  setup?.searchParams.set('return', `${config.publicUrl}/api/v1/auth/start?next=/`);
+
+  router.get('/me', signedIn, (req, res) => {
     const roles = req.identity.roles;
     res.json({
       username: req.identity.username,
       is_admin: roles.includes('admin'),
       is_premium: roles.includes('premium') || roles.includes('admin'),
       bank_linking: config.plaid !== undefined,
+      plaid_env: config.plaid?.env ?? null,
+      mfa: { state: req.mfaState, setup_url: setup?.toString() ?? null },
     });
   });
 
   return router;
 }
 
+const denied = (err: unknown) => err instanceof HttpError && (err.status === 402 || err.status === 403);
+const unavailable = (err: unknown) => err instanceof HttpError && err.status === 503;
+
 /** Back to the sign-in page with a reason it can explain. */
 function fail(res: Response, err: unknown, kind: 'handoff' | 'social') {
-  const denied = err instanceof HttpError && (err.status === 402 || err.status === 403);
-  const unavailable = err instanceof HttpError && err.status === 503;
   // Messages here never include the code, state or tokens.
-  if (!denied) console.error(`${kind} sign-in failed:`, (err as Error).message);
-  const reason = denied ? (err.status === 402 ? 'premium' : 'access') : unavailable ? 'unavailable' : kind;
+  if (!denied(err)) console.error(`${kind} sign-in failed:`, describeError(err));
+  let reason: string = kind;
+  if (unavailable(err)) reason = 'unavailable';
+  if (denied(err)) {
+    const { status, code } = err as HttpError;
+    reason = code === 'mfa_sign_in_required' ? 'mfa' : status === 402 ? 'premium' : 'access';
+  }
   res.redirect(`/login?error=${reason}`);
 }

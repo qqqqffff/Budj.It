@@ -4,7 +4,7 @@ import type { Handoff } from './apollo.js';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import type { JWTVerifyGetKey } from 'jose';
-import { createVerifier, requireAuth } from './auth.js';
+import { createRefusalRecorder, createVerifier, requireAuth } from './auth.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { errorHandler, notFound } from './errors.js';
@@ -19,6 +19,8 @@ import { connectionRoutes } from './routes/connections.js';
 import { goalRoutes } from './routes/goals.js';
 import { meRoutes } from './routes/me.js';
 import { overviewRoutes } from './routes/overview.js';
+import { termsRoutes } from './routes/terms.js';
+import { visitRoutes } from './routes/visits.js';
 import { Sessions } from './sessions.js';
 
 export interface AppDeps {
@@ -35,6 +37,11 @@ export interface AppDeps {
 export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps): Express {
   const app = express();
   app.set('trust proxy', 1); // one hop: host nginx
+  // Plaid Link would use the camera only for identity checks, which Budj.It does not have.
+  app.use((_req, res, next) => {
+    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    next();
+  });
   app.use(helmet({
     contentSecurityPolicy: {
       useDefaults: false,
@@ -57,9 +64,10 @@ export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps
     strictTransportSecurity: false, // set by nginx, like the rest of apollo-sfs.com
   }));
 
-  const verify = createVerifier(keys);
+  const verify = createVerifier(config.keycloak, keys);
   const sessions = new Sessions(config, db, keycloak, verify);
-  const authed = requireAuth(config, verify, sessions);
+  const auth = { config, verify, sessions, recordRefusal: createRefusalRecorder(db) };
+  const authed = requireAuth(auth);
   const api = Router();
 
   api.get('/health', async (_req, res) => {
@@ -83,16 +91,18 @@ export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps
     next();
   });
   api.use(express.json({ limit: '32kb' }));
-  api.use('/auth', authRoutes(config, keycloak, sessions, verify, authed, handoff));
+  api.use('/auth', authRoutes({ config, db, keycloak, sessions, verify, handoff, signedIn: requireAuth(auth, 'reported') }));
+  api.use('/terms', termsRoutes(db, authed));
 
   const refresh = bank && { config, db, ...bank };
   api.use(authed);
+  api.use('/visits', visitRoutes(db, bank?.worker));
   api.use('/overview', overviewRoutes(db));
   api.use('/accounts', accountRoutes(db, refresh));
   api.use('/connections', connectionRoutes(db, refresh));
   api.use('/budgets', budgetRoutes(db));
   api.use('/goals', goalRoutes(db));
-  api.use('/me', meRoutes(db, config.tokenKey, bank?.plaid));
+  api.use('/me', meRoutes(db, config.tokenKeys, bank?.plaid, sessions));
   api.use(() => {
     throw notFound();
   });

@@ -3,28 +3,44 @@
 # Deployed by: sudo ./deploy.sh subapp budjit deploy   (in the apollo-sfs repo)
 services:
   budjit: # must stay unique on the shared network: never "api" or "frontend"
-    image: ${REGISTRY}/budjit:${BUDJIT_TAG}
+    image: ${BUDJIT_IMAGE}
     environment:
-      DATABASE_URL: postgres://budjit_api:${BUDJIT_DB_PASSWORD_URL}@db-app:5432/budjit
+      # Secrets are files, so that neither `docker service inspect` nor the
+      # process environment shows them.
+      DATABASE_URL_FILE: /run/secrets/database_url
       PUBLIC_URL: ${BUDJIT_PUBLIC_URL}
       KEYCLOAK_INTERNAL_URL: http://keycloak:8180
       KEYCLOAK_PUBLIC_URL: ${KEYCLOAK_PUBLIC_URL}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       KEYCLOAK_CLIENT_ID: budjit
-      KEYCLOAK_CLIENT_SECRET: ${BUDJIT_KEYCLOAK_SECRET}
+      KEYCLOAK_CLIENT_SECRET_FILE: /run/secrets/keycloak_client_secret
       REQUIRED_ROLE: ${BUDJIT_REQUIRED_ROLE}
-      TOKEN_ENCRYPTION_KEY: ${BUDJIT_TOKEN_KEY}
+      TOKEN_ENCRYPTION_KEY_FILE: /run/secrets/token_encryption_key
+      TOKEN_ENCRYPTION_OLD_KEYS_FILE: /run/secrets/token_encryption_old_keys
       PLAID_CLIENT_ID: ${BUDJIT_PLAID_CLIENT_ID}
-      PLAID_SECRET: ${BUDJIT_PLAID_SECRET}
+      PLAID_SECRET_FILE: /run/secrets/plaid_secret
       PLAID_ENV: ${BUDJIT_PLAID_ENV}
       PLAID_LIVE_REFRESH: ${BUDJIT_PLAID_LIVE_REFRESH}
       # Sign-in through Apollo's login page (auth_handoff.md). The redeem call
       # stays on the overlay network; the secret is Apollo's HANDOFF_BUDJIT_SECRET.
       APOLLO_LOGIN_URL: ${APOLLO_LOGIN_URL}
       APOLLO_HANDOFF_URL: ${APOLLO_HANDOFF_URL}
-      HANDOFF_SECRET: ${HANDOFF_BUDJIT_SECRET}
-    # Host mode, like the platform's services: host nginx is the only way in, so
-    # the firewall must keep 8090 off the internet.
+      HANDOFF_SECRET_FILE: /run/secrets/handoff_secret
+      # Multi-factor sign-in (budjit_mfa_requirement.md): off until Apollo has it.
+      MFA_REQUIRED: "${BUDJIT_MFA_REQUIRED}"
+      APOLLO_MFA_SETUP_URL: ${APOLLO_MFA_SETUP_URL}
+      # Erase the data of users whose Apollo SFS account no longer exists.
+      ACCOUNT_DELETION_CHECK: "true"
+    # 1000 is the image's "node" user.
+    secrets:
+      - { source: database_url, target: database_url, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: keycloak_client_secret, target: keycloak_client_secret, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: token_encryption_key, target: token_encryption_key, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: token_encryption_old_keys, target: token_encryption_old_keys, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: plaid_secret, target: plaid_secret, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: handoff_secret, target: handoff_secret, uid: "1000", gid: "1000", mode: 0400 }
+    # Host mode, like the platform's services. Host nginx is the only way in: the
+    # deploy installs firewall rules that close 8090 to other machines.
     ports:
       - target: 8090
         published: 8090
@@ -47,6 +63,15 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+# Created by the deploy script, which puts a hash of the value in each name.
+secrets:
+  database_url: { external: true, name: "${BUDJIT_SECRET_DATABASE_URL}" }
+  keycloak_client_secret: { external: true, name: "${BUDJIT_SECRET_KEYCLOAK_CLIENT_SECRET}" }
+  token_encryption_key: { external: true, name: "${BUDJIT_SECRET_TOKEN_ENCRYPTION_KEY}" }
+  token_encryption_old_keys: { external: true, name: "${BUDJIT_SECRET_TOKEN_ENCRYPTION_OLD_KEYS}" }
+  plaid_secret: { external: true, name: "${BUDJIT_SECRET_PLAID_SECRET}" }
+  handoff_secret: { external: true, name: "${BUDJIT_SECRET_HANDOFF_SECRET}" }
 
 networks:
   apollo:

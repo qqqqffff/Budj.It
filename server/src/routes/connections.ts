@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { type RequestHandler, Router } from 'express';
 import type { Products } from 'plaid/legacy';
 import { z } from 'zod';
-import { open, seal } from '../crypto.js';
+import { type Keyring, open, seal } from '../crypto.js';
 import { withUser, type Db } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
-import { COUNTRIES, describePlaidError, HISTORY_DAYS, LINK_KINDS, type LinkKind, plaidErrorCode, type Plaid } from '../plaid/client.js';
-import { tokenContext, type RefreshDeps } from '../plaid/refresh.js';
+import { recordEvent } from '../events.js';
+import { perUser } from '../limits.js';
+import { accessWithdrawn, COUNTRIES, describePlaidError, HISTORY_DAYS, LINK_KINDS, type LinkKind, plaidErrorCode, type Plaid } from '../plaid/client.js';
+import { answered, CONNECTION_COOLDOWN, REFRESHING, reserveRefresh } from '../plaid/manual.js';
+import { HISTORY_CHECKS, markRevoked, refreshConnection, tokenContext, type RefreshDeps } from '../plaid/refresh.js';
 import type { Worker } from '../plaid/worker.js';
+import { termsAcceptedAt, termsRequired } from '../terms.js';
 import { id } from '../validation.js';
 
 const linkRequest = z.union([
@@ -23,7 +26,9 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
   router.get('/', async (req, res) => {
     const { rows } = await withUser(db, req.userId, (c) =>
       c.query(
-        `SELECT c.id, c.institution_name, c.status, c.notices, c.refreshed_at, c.next_refresh_at, c.created_at,
+        `SELECT c.id, c.institution_name, c.status, c.notices, c.refreshed_at, c.created_at,
+                ${REFRESHING} AS refreshing, ${CONNECTION_COOLDOWN} AS cooldown_seconds,
+                CASE WHEN c.status = 'revoked' THEN c.revoked_at + interval '30 days' END AS erase_after,
                 COALESCE(jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'mask', a.mask, 'category', a.category)
                          ORDER BY a.name) FILTER (WHERE a.id IS NOT NULL AND NOT a.closed), '[]') AS accounts
            FROM connections c LEFT JOIN accounts a ON a.connection_id = c.id
@@ -45,16 +50,22 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
     const { rows } = await withUser(db, userId, (c) =>
       c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connectionId]));
     if (!rows[0]) throw notFound();
-    return open(config.tokenKey, rows[0].access_token_enc, tokenContext(connectionId));
+    return open(config.tokenKeys, 'bank-token', rows[0].access_token_enc, tokenContext(connectionId));
   }
 
   // Linked institutions are billed, so a runaway client must not mint tokens freely.
-  const linkLimit = rateLimit({
-    windowMs: 3_600_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false,
-    keyGenerator: (req) => req.userId,
-  });
+  const linkLimit = perUser(30, 3_600_000);
 
-  router.post('/link-token', linkLimit, async (req, res) => {
+  /**
+   * Nothing is linked, repaired or widened without the current terms. Checked on
+   * both steps, so holding a token from elsewhere does not get around it.
+   */
+  const accepted: RequestHandler = async (req, _res, next) => {
+    if (!(await withUser(db, req.userId, termsAcceptedAt))) throw termsRequired();
+    next();
+  };
+
+  router.post('/link-token', accepted, linkLimit, async (req, res) => {
     const body = linkRequest.parse(req.body);
     const common = {
       client_name: 'Budj.It',
@@ -71,33 +82,47 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
           access_token: await tokenOf(req.userId, body.connection_id),
           update: body.choose_accounts ? { account_selection_enabled: true } : undefined,
         };
-    const { data } = await plaidCall(() => plaid.linkTokenCreate(request));
+    const { data } = await plaidCall(() => plaid.linkTokenCreate(request), async (code) => {
+      // After permission was withdrawn Plaid may refuse to repair a connection; the client
+      // then offers to link the bank anew. That replaces only a revoked connection, and
+      // this answer can be the first sign that it is one.
+      if ('connection_id' in body && accessWithdrawn(code)) {
+        await withUser(db, req.userId, (c) => markRevoked(c, req.userId, body.connection_id));
+        throw new HttpError(424, 'this connection can’t be repaired; please link the bank again', 'relink_required');
+      }
+    });
     res.json({ link_token: data.link_token });
   });
 
-  router.post('/', linkLimit, async (req, res) => {
+  router.post('/', accepted, linkLimit, async (req, res) => {
     const body = z.strictObject({ public_token: z.string().min(1).max(300) }).parse(req.body);
     const { data: exchanged } = await plaidCall(() => plaid.itemPublicTokenExchange({ public_token: body.public_token }));
     const connectionId = randomUUID();
     try {
       const { data } = await plaidCall(() => plaid.accountsGet({ access_token: exchanged.access_token }));
       const name = data.item.institution_name || 'Linked institution';
+      // Linking the same accounts twice would double every balance and bill.
+      const { rows: twins } = await withUser(db, req.userId, (c) => c.query(
+        `SELECT DISTINCT c.id, c.status FROM accounts a JOIN connections c ON c.id = a.connection_id
+           JOIN jsonb_to_recordset($2::jsonb) AS n(name text, mask text, subtype text)
+             ON n.name = a.name AND n.mask IS NOT DISTINCT FROM a.mask AND n.subtype IS NOT DISTINCT FROM a.subtype
+          WHERE c.institution_id = $1 AND NOT a.closed`,
+        [data.item.institution_id ?? null, JSON.stringify(data.accounts.map((a) => ({ name: a.name, mask: a.mask, subtype: a.subtype })))],
+      ));
+      if (twins.some((t) => t.status !== 'revoked')) {
+        throw new HttpError(409, `${name} is already linked. Use “Choose accounts” on it to add more.`);
+      }
+      // One whose permission was withdrawn is replaced: linking anew may be the only way back.
+      for (const t of twins) await removeConnection({ db, plaid, tokenKeys: config.tokenKeys }, req.userId, t.id, req.ip);
       await withUser(db, req.userId, async (c) => {
-        // Linking the same accounts twice would double every balance and bill.
-        const { rows } = await c.query(
-          `SELECT 1 FROM accounts a JOIN connections c ON c.id = a.connection_id
-             JOIN jsonb_to_recordset($2::jsonb) AS n(name text, mask text, subtype text)
-               ON n.name = a.name AND n.mask IS NOT DISTINCT FROM a.mask AND n.subtype IS NOT DISTINCT FROM a.subtype
-            WHERE c.institution_id = $1 AND NOT a.closed LIMIT 1`,
-          [data.item.institution_id ?? null, JSON.stringify(data.accounts.map((a) => ({ name: a.name, mask: a.mask, subtype: a.subtype })))],
-        );
-        if (rows[0]) throw new HttpError(409, `${name} is already linked. Use “Choose accounts” on it to add more.`);
         await c.query(
-          `INSERT INTO connections (id, user_id, plaid_item_id, institution_id, institution_name, access_token_enc, accept_updates_until)
-           VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 day')`,
+          `INSERT INTO connections (id, user_id, plaid_item_id, institution_id, institution_name, access_token_enc,
+                                    accept_updates_until, fetch_at, history_checks_left)
+           VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 day', now(), $7)`,
           [connectionId, req.userId, exchanged.item_id, data.item.institution_id ?? null, name,
-           seal(config.tokenKey, exchanged.access_token, tokenContext(connectionId))],
+           seal(config.tokenKeys, 'bank-token', exchanged.access_token, tokenContext(connectionId)), HISTORY_CHECKS],
         );
+        await recordEvent(c, { event: 'bank_linked', userId: req.userId, connectionId, ip: req.ip });
       });
     } catch (err) {
       // Not stored, so nobody could ever remove it: release it at Plaid now.
@@ -114,28 +139,38 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
     const connectionId = id.parse(req.params.id);
     // Only the browser knows Link succeeded, so this can't be trusted to mean a
     // refresh is needed: a healthy connection still waits out the cooldown.
-    const { rowCount } = await withUser(db, req.userId, (c) =>
-      c.query(
-        `UPDATE connections SET status = 'ok', error_code = NULL, accept_updates_until = now() + interval '1 day',
-                next_refresh_at = CASE WHEN status = 'ok' AND refreshed_at IS NOT NULL
-                                       THEN GREATEST(now(), refreshed_at + interval '5 minutes') ELSE now() END
+    await withUser(db, req.userId, async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE connections SET status = 'ok', error_code = NULL, revoked_at = NULL, revoked_account_ids = '{}',
+                accept_updates_until = now() + interval '1 day', history_checks_left = $2,
+                fetch_at = CASE WHEN status = 'ok' AND refreshed_at IS NOT NULL
+                                THEN GREATEST(now(), refreshed_at + interval '5 minutes') ELSE now() END
           WHERE id = $1`,
-        [connectionId],
-      ),
-    );
-    if (!rowCount) throw notFound();
+        [connectionId, HISTORY_CHECKS],
+      );
+      if (!rowCount) throw notFound();
+      await recordEvent(c, { event: 'bank_reconnected', userId: req.userId, connectionId, ip: req.ip });
+    });
     worker.kick();
+    res.status(204).end();
+  });
+
+  /** Fetches the whole institution now, live where the bank allows it. */
+  router.post('/:id/refresh', async (req, res) => {
+    const connectionId = id.parse(req.params.id);
+    await withUser(db, req.userId, (c) => reserveRefresh(c, res, connectionId));
+    await answered(refreshConnection(deps, req.userId, connectionId, { manual: true }));
     res.status(204).end();
   });
 
   router.delete('/:id', async (req, res) => {
     const connectionId = id.parse(req.params.id);
-    await removeConnection({ db, plaid, tokenOf }, req.userId, connectionId);
+    if (!(await removeConnection({ db, plaid, tokenKeys: config.tokenKeys }, req.userId, connectionId, req.ip))) throw notFound();
     res.status(204).end();
   });
 
   /** Which data Plaid can fetch from a bank or servicer, before trying to link it. */
-  router.get('/institutions', async (req, res) => {
+  router.get('/institutions', perUser(30, 60_000), async (req, res) => {
     const { q } = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query);
     const { data } = await plaidCall(() => plaid.institutionsSearch({ query: q, country_codes: COUNTRIES, products: null }));
     res.json({
@@ -149,28 +184,43 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
   return router;
 }
 
-/** Ends access at Plaid first; if that fails the row stays, so it can be retried. */
+/**
+ * Ends access at Plaid first; if that fails the row stays, so it can be retried.
+ * Returns false when there is no such connection.
+ */
 export async function removeConnection(
-  deps: { db: Db; plaid: Plaid; tokenOf: (userId: string, connectionId: string) => Promise<string> },
-  userId: string, connectionId: string,
-): Promise<void> {
-  const access_token = await deps.tokenOf(userId, connectionId);
-  try {
-    await deps.plaid.itemRemove({ access_token });
-  } catch (err) {
-    const gone = ['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN'].includes(plaidErrorCode(err) ?? '');
-    if (!gone) {
-      console.error(`removing a Plaid item failed: ${describePlaidError(err)}`);
-      throw new HttpError(424, 'the connection could not be removed at Plaid; please try again');
+  { db, plaid, tokenKeys }: { db: Db; plaid: Plaid; tokenKeys: Keyring },
+  userId: string, connectionId: string, ip?: string,
+): Promise<boolean> {
+  for (;;) {
+    const { rows: [row] } = await withUser(db, userId, (c) =>
+      c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connectionId]));
+    if (!row) return false;
+    try {
+      await plaid.itemRemove({ access_token: open(tokenKeys, 'bank-token', row.access_token_enc, tokenContext(connectionId)) });
+    } catch (err) {
+      const code = plaidErrorCode(err);
+      if (!accessWithdrawn(code) && code !== 'INVALID_ACCESS_TOKEN') { // otherwise access has already ended
+        console.error(`removing a Plaid item failed: ${describePlaidError(err)}`);
+        throw new HttpError(424, 'the connection could not be removed at Plaid; please try again');
+      }
     }
+    const done = await withUser(db, userId, async (c) => {
+      const { rowCount } = await c.query(
+        'DELETE FROM connections WHERE id = $1 AND access_token_enc = $2', [connectionId, row.access_token_enc]);
+      if (rowCount) await recordEvent(c, { event: 'bank_removed', userId, connectionId, ip });
+      return rowCount || !(await c.query('SELECT 1 FROM connections WHERE id = $1', [connectionId])).rowCount;
+    });
+    // Otherwise rotate-key stored another token meanwhile, and that one may still have access.
+    if (done) return true;
   }
-  await withUser(deps.db, userId, (c) => c.query('DELETE FROM connections WHERE id = $1', [connectionId]));
 }
 
-async function plaidCall<T>(call: () => Promise<T>): Promise<T> {
+async function plaidCall<T>(call: () => Promise<T>, refused?: (code: string | undefined) => Promise<void>): Promise<T> {
   try {
     return await call();
   } catch (err) {
+    await refused?.(plaidErrorCode(err));
     console.error(`Plaid request failed: ${describePlaidError(err)}`);
     throw new HttpError(424, 'Plaid could not complete the request; please try again');
   }

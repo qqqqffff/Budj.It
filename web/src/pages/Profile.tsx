@@ -1,0 +1,179 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation } from '@tanstack/react-router';
+import { useCallback, useEffect, useState } from 'react';
+import { MdCheckCircle, MdWarningAmber } from 'react-icons/md';
+import { api, ApiError, type Me } from '../api';
+import { useTermsAcceptance } from '../components/Terms';
+import { Badge, Banner, ConfirmModal, ErrorNote, PageSkeleton, Section, Skeleton, Updated, usePageTitle } from '../components/ui';
+import { ACCOUNT_URL } from '../config/apps';
+import { dateOf, fullDay } from '../format';
+import { useMe } from '../me';
+import { endingSession, leave } from '../signin';
+import { useConnections } from '../updates';
+
+/** Budj.It's own settings. The account itself lives in Apollo SFS (app_design_guidelines.md §6.3). */
+export function Profile() {
+  usePageTitle('Profile');
+  const { data: me } = useMe();
+  const hash = useLocation({ select: (l) => l.hash });
+  useEffect(() => {
+    if (hash === 'mfa') document.getElementById('mfa')?.focus(); // which scrolls to it too
+  }, [hash]);
+  if (!me) return <PageSkeleton />;
+  // Until then the server answers nothing but who this is, and signing out.
+  const blocked = me.mfa.state === 'setup_required';
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <h1 className="page-title">Profile</h1>
+      <Section title="Account">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+          <div>
+            <p className="text-sm font-medium text-gray-900">{me.username}</p>
+            <p className="mt-0.5 text-sm text-gray-600">Budj.It uses your Apollo SFS account.</p>
+          </div>
+          <a href={ACCOUNT_URL} className="btn-secondary">Change name or password</a>
+        </div>
+      </Section>
+      <Mfa mfa={me.mfa} />
+      {!blocked && <Banks />}
+      {!blocked && <TermsStatus />}
+      {!blocked && <YourData />}
+      <Sessions />
+    </div>
+  );
+}
+
+function Mfa({ mfa }: { mfa: Me['mfa'] }) {
+  const setup = mfa.setup_url ?? ACCOUNT_URL;
+  const only = 'Only an authenticator app counts. Codes sent by email do not.';
+  return (
+    <Section id="mfa" title="Multi-factor sign-in" aside={
+      mfa.state === 'ok' ? <Badge tone="success"><MdCheckCircle aria-hidden />On</Badge>
+        : mfa.state === 'off' ? <Badge>Not available yet</Badge>
+        : <Badge tone="warning"><MdWarningAmber aria-hidden />Not set up</Badge>
+    }>
+      <div className="space-y-4 p-5 text-sm text-gray-600">
+        {mfa.state === 'off' ? <p>This will come with Apollo SFS. You will then confirm each sign-in with an authenticator app on your phone. {only}</p>
+          : mfa.state === 'ok' ? <p>Apollo SFS confirmed your authenticator app when you signed in. {only}</p>
+          : <>
+            <Banner>Budj.It shows your bank data, so it opens only after a second step at sign-in. Set that up in Apollo SFS to continue.</Banner>
+            <p>You need an authenticator app on your phone. {only}</p>
+          </>}
+        {mfa.state === 'ok' && <a href={setup} className="link inline-block">Manage in Apollo SFS</a>}
+        {mfa.state === 'setup_required' && <a href={setup} className="btn-primary">Set up in Apollo SFS</a>}
+      </div>
+    </Section>
+  );
+}
+
+function Banks() {
+  const { data, error, refetch } = useConnections();
+  return (
+    <Section title="Linked banks" aside={<Link to="/connections" className="link">Manage in Banks</Link>}>
+      {error && !data ? <div className="p-5"><ErrorNote error={error} retry={() => void refetch()} /></div>
+        : !data ? <div className="p-5"><Skeleton className="h-10 w-full" /></div>
+        : data.length === 0 ? <p className="px-5 py-8 text-center text-sm text-gray-500">Nothing linked yet.</p>
+        : <ul className="divide-y divide-gray-100">{data.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3">
+            <span className="text-sm font-medium text-gray-900">{c.institution_name}</span>
+            <span className="text-xs text-gray-500">{c.status === 'revoked' ? 'Permission withdrawn' : c.status === 'login_required' ? 'Sign-in needed' : <Updated at={c.refreshed_at} updating={c.refreshing} />}</span>
+          </li>))}
+        </ul>}
+    </Section>
+  );
+}
+
+function TermsStatus() {
+  const { data, error, refetch } = useTermsAcceptance();
+  return (
+    <Section title="Terms" aside={<Link to="/terms" className="link">Read the terms</Link>}>
+      <div className="p-5 text-sm text-gray-600">
+        {data ? <p>
+          Version of {fullDay(data.version)}. {data.accepted_at ? `You accepted it on ${dateOf(data.accepted_at)}.` : 'You have not accepted it. Budj.It asks before you link a bank.'}
+        </p>
+          : error ? <ErrorNote error={error} retry={() => void refetch()} />
+          : <Skeleton className="h-5 w-64 max-w-full" />}
+      </div>
+    </Section>
+  );
+}
+
+function YourData() {
+  const queries = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const download = useMutation({
+    // Fetched here rather than by a link, so a refusal shows up on this page.
+    mutationFn: () => api<unknown>('/me/export'),
+    onSuccess: (data) => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'budjit-export.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000); // some browsers start late
+    },
+  });
+  const erase = useMutation({
+    mutationFn: () => endingSession(() => api<{ plaid_access_ended: boolean }>('/me', { method: 'DELETE' })),
+    onSuccess: ({ plaid_access_ended }) => leave({ erased: plaid_access_ended ? 'done' : 'plaid_open' }),
+    // Banks that were released before the failure are already gone.
+    onError: () => void queries.invalidateQueries(),
+  });
+  const { reset } = erase;
+  const close = useCallback(() => {
+    setConfirming(false);
+    reset();
+  }, [reset]);
+  const failure = erase.error instanceof ApiError && erase.error.status === 424
+    ? new ApiError(424, 'One of your banks could not be disconnected, so this is not finished. What is left is unchanged. Please try again.', null)
+    : erase.error;
+
+  return (
+    <Section title="Your data">
+      <div className="space-y-4 p-5 text-sm text-gray-600">
+        <p>
+          Budj.It deletes bank records once they are more than one year old. If you do not open it for a year, it ends its
+          access to your banks and deletes all your data.
+        </p>
+        {download.error ? <ErrorNote error={download.error} /> : null}
+        <div>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-secondary" disabled={download.isPending} onClick={() => download.mutate()}>{download.isPending ? 'Preparing…' : 'Download my data'}</button>
+            <button className="btn-secondary !text-red-600" onClick={() => setConfirming(true)}>Delete all my data</button>
+          </div>
+          <p role="status" className="mt-3 text-xs text-gray-500 empty:mt-0">{download.isSuccess && 'Downloaded budjit-export.json. It holds your financial data, so keep it somewhere safe.'}</p>
+        </div>
+      </div>
+      {confirming && (
+        <ConfirmModal title="Delete all your Budj.It data?" action="Delete everything" pendingAction="Deleting…"
+          pending={erase.isPending} error={failure} onConfirm={() => erase.mutate()} onClose={close}>
+          <p>This cannot be undone. It deletes:</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            <li>your linked banks, and Budj.It’s access to them</li>
+            <li>accounts, balances, transactions, loan and card details, and holdings</li>
+            <li>budgets and goals</li>
+            <li>your acceptance of the terms, and your sign-ins on every device</li>
+          </ul>
+          <p className="mt-3">Your Apollo SFS account stays. A security record of actions such as signing in stays for one year, and encrypted backups can hold the data for about 30 days.</p>
+        </ConfirmModal>
+      )}
+    </Section>
+  );
+}
+
+function Sessions() {
+  const signOut = useMutation({
+    mutationFn: () => endingSession(() => api('/auth/logout-everywhere', { method: 'POST' })),
+    onSuccess: () => leave({ signed_out: 'true' }),
+  });
+  return (
+    <Section title="Sign-ins">
+      <div className="space-y-4 p-5 text-sm text-gray-600">
+        <p>Ends your Budj.It sign-ins on every device, including this one. Your Apollo SFS sign-in is not affected.</p>
+        {signOut.error ? <ErrorNote error={signOut.error} /> : null}
+        <button className="btn-secondary" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? 'Signing out…' : 'Sign out everywhere'}</button>
+      </div>
+    </Section>
+  );
+}

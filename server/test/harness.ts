@@ -7,8 +7,9 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { type Handoff, HandoffRejected } from '../src/apollo.js';
 import { createApp } from '../src/app.js';
-import type { Identity } from '../src/auth.js';
+import type { SignedIn } from '../src/auth.js';
 import type { Config } from '../src/config.js';
+import { Keyring } from '../src/crypto.js';
 import { assertRlsEnforced, createPool } from '../src/db.js';
 import { GrantRejected, type Keycloak, type Tokens } from '../src/keycloak.js';
 import type { Plaid } from '../src/plaid/client.js';
@@ -19,19 +20,24 @@ export const skip = !ADMIN_URL && 'TEST_DATABASE_URL not set';
 export const ALICE = '11111111-1111-4111-8111-111111111111';
 export const BOB = '22222222-2222-4222-8222-222222222222';
 export const ORIGIN = 'https://budjit.test';
+export const ISSUER = 'https://auth.test/realms/test';
 
 export const APOLLO_LOGIN = 'https://apollo.test/login';
+export const MIGRATIONS = new URL('../db/migrations/', import.meta.url);
 
-/** `apollo`: sign in through a fake Apollo SFS handoff instead of Budj.It's own form. */
-export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo?: boolean } = {}) {
+/**
+ * `apollo`: sign in through a fake Apollo SFS handoff instead of Budj.It's own form.
+ * `mfa`: and refuse sign-ins without a second factor.
+ * `bank: false`: run the app as if Plaid were not configured.
+ */
+export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo?: boolean; mfa?: boolean; bank?: false } = {}) {
   const admin = new pg.Client({ connectionString: ADMIN_URL });
   await admin.connect();
-  const dir = new URL('../db/migrations/', import.meta.url);
-  const files = readdirSync(dir).sort();
+  const files = readdirSync(MIGRATIONS).sort();
   // Twice, because every deploy re-applies every file.
-  for (const file of [...files, ...files]) await admin.query(readFileSync(new URL(file, dir), 'utf8'));
+  for (const file of [...files, ...files]) await admin.query(readFileSync(new URL(file, MIGRATIONS), 'utf8'));
   await admin.query("ALTER ROLE budjit_api PASSWORD 'test'");
-  await admin.query('TRUNCATE budgets, goals, connections, sessions CASCADE');
+  await admin.query('TRUNCATE budgets, goals, connections, sessions, terms_acceptances, visits, security_events CASCADE');
 
   const appUrl = new URL(ADMIN_URL!);
   appUrl.username = 'budjit_api';
@@ -42,12 +48,16 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), alg: 'RS256' }] });
   const sign = (sub: string, claims = {}, aud = 'budjit') =>
-    new SignJWT({ typ: 'Bearer', preferred_username: 'alice', realm_access: { roles: ['admin'] }, ...claims })
+    new SignJWT({ iss: ISSUER, typ: 'Bearer', preferred_username: 'alice', realm_access: { roles: ['admin'] }, ...claims })
       .setProtectedHeader({ alg: 'RS256' }).setSubject(sub).setAudience(aud).setExpirationTime('5m').sign(privateKey);
 
   // Like the real realm, each refresh token works exactly once.
   const live = new Set<string>();
-  const issued = { count: 0, roles: ['admin'] };
+  const issued = {
+    count: 0, roles: ['admin'],
+    /** Runs while a renewal is waiting for Keycloak. */
+    duringRefresh: async () => {},
+  };
   const issue = async (): Promise<Tokens> => {
     const refresh_token = randomUUID();
     live.add(refresh_token);
@@ -61,6 +71,7 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     refresh: async (token) => {
       issued.count++;
       if (!live.delete(token)) throw new GrantRejected();
+      await issued.duringRefresh();
       return issue();
     },
     code: async () => issue(),
@@ -68,17 +79,22 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     authorizeUrl: (provider, state) => `https://auth.test/${provider}?state=${state}`,
   };
 
+  const tokenKey = randomBytes(32);
   const config: Config = {
     host: '127.0.0.1', port: 0, databaseUrl: '', publicUrl: ORIGIN,
-    keycloak: { internalUrl: '', publicUrl: '', realm: '', clientId: 'budjit', clientSecret: '' },
-    audiences: ['budjit'], requiredRole: 'admin', tokenKey: randomBytes(32),
+    keycloak: { internalUrl: '', publicUrl: 'https://auth.test', realm: 'test', clientId: 'budjit', clientSecret: '' },
+    audiences: ['budjit'], requiredRole: 'admin', mfaRequired: options.mfa ?? false, tokenKeys: new Keyring(tokenKey),
     plaid: { clientId: '', secret: '', env: 'sandbox', webhookUrl: `${ORIGIN}/hook`, liveRefresh: true },
+    accountDeletionCheck: false,
   };
   // Like Apollo: each code is redeemable once.
-  const codes = new Map<string, Identity>();
+  const codes = new Map<string, SignedIn>();
   let handoff: Handoff | undefined;
-  if (options.apollo) {
-    config.handoff = { loginUrl: APOLLO_LOGIN, redeemUrl: 'http://apollo.test/redeem', secret: 'x', sessionSeconds: 3600 };
+  if (options.apollo || options.mfa) {
+    config.handoff = {
+      loginUrl: APOLLO_LOGIN, redeemUrl: 'http://apollo.test/redeem', secret: 'x', sessionSeconds: 3600,
+      mfaSetupUrl: 'https://apollo.test/client/profile?section=mfa',
+    };
     handoff = {
       redeem: async (code) => {
         const who = codes.get(code);
@@ -89,7 +105,7 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     };
   }
   const worker = new Worker({ config, db, plaid });
-  const server = createApp({ config, db, keys, keycloak, handoff, bank: { plaid, worker } }).listen(0, '127.0.0.1');
+  const server = createApp({ config, db, keys, keycloak, handoff, bank: options.bank === false ? undefined : { plaid, worker } }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
 
@@ -103,8 +119,16 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
   }
 
+  /** Accepts the current terms, as the website does before linking a bank. */
+  const acceptTerms = async (user: string) =>
+    call(user, 'POST', '/terms/acceptance', { version: (await call(user, 'GET', '/terms')).body.version });
+
+  /** What was recorded so far, oldest first. */
+  const events = async () =>
+    (await admin.query('SELECT event, user_id, connection_id, host(ip) AS ip FROM security_events ORDER BY id')).rows;
+
   return {
-    admin, db, config, worker, url, sign, call, issued, codes,
+    acceptTerms, events, live, admin, db, config, tokenKey, worker, url, sign, call, issued, codes,
     stop: async () => {
       server.close();
       await worker.stop();

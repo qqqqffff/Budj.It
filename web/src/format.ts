@@ -21,6 +21,11 @@ export function day(date: string, options: Intl.DateTimeFormatOptions = { month:
   return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { ...options, timeZone: 'UTC' });
 }
 
+export const fullDay = (date: string): string => day(date, { month: 'short', day: 'numeric', year: 'numeric' });
+
+/** A moment, as the date it falls on where the viewer is. */
+export const dateOf = (iso: string): string => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
 export function ago(iso: string | null): string {
   if (!iso) return 'not yet';
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -30,7 +35,7 @@ export function ago(iso: string | null): string {
   // Relative only within a week; then a full date (app_design_guidelines.md §5).
   const days = Math.floor(minutes / (24 * 60));
   if (days < 7) return days === 1 ? 'yesterday' : `${days} days ago`;
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return dateOf(iso);
 }
 
 /** 'FOOD_AND_DRINK' or 'purchase_apr' as words. */

@@ -3,6 +3,7 @@ import { Link, Outlet, useParams } from '@tanstack/react-router';
 import { api, type Account } from '../api';
 import { ErrorNote, PageSkeleton, usePageTitle } from '../components/ui';
 import { money, words } from '../format';
+import { useUpdating } from '../updates';
 
 export const useAccounts = () =>
   useQuery({ queryKey: ['accounts'], queryFn: async () => (await api<{ accounts: Account[] }>('/accounts')).accounts });
@@ -24,7 +25,10 @@ export function Accounts() {
       <nav aria-label="Accounts" className={`space-y-4 lg:sticky lg:top-6 ${accountId ? 'hidden lg:block' : ''}`}>
         {[...byConnection.values()].map((accounts) => (
           <div key={accounts[0]!.connection_id} className="card overflow-hidden">
-            <h2 className="border-b border-gray-100 px-4 py-3 text-xs font-semibold tracking-wider text-gray-400 uppercase">{accounts[0]!.institution}</h2>
+            <header className="flex items-baseline justify-between gap-2 border-b border-gray-100 px-4 py-3">
+              <h2 className="min-w-0 truncate text-xs font-semibold tracking-wider text-gray-400 uppercase">{accounts[0]!.institution}</h2>
+              <Progress connectionId={accounts[0]!.connection_id} />
+            </header>
             <ul>{accounts.map((a) => (
               <li key={a.id}>
                 <Link to="/accounts/$accountId" params={{ accountId: a.id }}
@@ -47,6 +51,11 @@ export function Accounts() {
       </div>
     </div>
   );
+}
+
+function Progress({ connectionId }: { connectionId: string }) {
+  const updating = useUpdating(connectionId);
+  return <span role="status" className="shrink-0 text-xs text-gray-500">{updating && 'Updating…'}</span>;
 }
 
 export function ChooseAccount() {

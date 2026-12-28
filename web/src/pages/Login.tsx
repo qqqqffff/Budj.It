@@ -1,22 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearch } from '@tanstack/react-router';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import { api } from '../api';
 import { BudjitIcon } from '../components/BudjitIcon';
 import { Banner, ErrorNote, Skeleton, usePageTitle } from '../components/ui';
 import { APOLLO_URL } from '../config/apps';
-import { startUrl } from '../signin';
+import { leave, startUrl } from '../signin';
 
 export interface LoginSearch {
   error?: string;
   next?: string;
   signed_out?: boolean;
+  /** All data was deleted; `plaid_open` when access at Plaid could not be ended. */
+  erased?: 'done' | 'plaid_open';
 }
 
 const ERRORS: Record<string, string> = {
   access: 'Your account does not have access to Budj.It yet.',
   premium: 'Budj.It needs an Apollo SFS premium subscription.',
   unavailable: 'Sign-in is temporarily unavailable. Please try again in a few minutes.',
+  mfa: 'Apollo SFS didn’t confirm your authenticator app code. Sign in again and enter a new code when asked.',
   cookies: 'Your browser didn’t keep Budj.It’s sign-in. Allow cookies for this site and try again.',
 };
 
@@ -28,17 +31,37 @@ const safeNext = (next: string | undefined) => (next && next.startsWith('/') && 
  * it: the visitor goes straight to Apollo SFS's login page and comes back.
  */
 export function Login() {
-  usePageTitle('Sign in');
-  const { error, next, signed_out } = useSearch({ from: '/login' });
+  const { error, next, signed_out, erased } = useSearch({ from: '/login' });
+  usePageTitle(signed_out || erased ? 'Signed out' : 'Sign in');
   const options = useQuery({ queryKey: ['auth-options'], queryFn: () => api<{ apollo: boolean }>('/auth/options'), staleTime: Infinity });
   const apollo = options.data?.apollo;
   const start = startUrl(safeNext(next));
   // Arriving here with nothing to say (a bookmark, an old link): go and sign in.
-  const passThrough = apollo === true && !error && !signed_out;
+  const passThrough = apollo === true && !error && !signed_out && !erased;
   useEffect(() => {
     if (passThrough) window.location.replace(start);
   }, [passThrough, start]);
 
+  if (error === 'signout') return <Frame title="You may still be signed in"><SignOutAgain /></Frame>;
+  return (
+    <Frame title={erased ? 'Your Budj.It data is deleted' : signed_out ? 'You’re signed out' : 'Sign in to Budj.It'}
+      note={erased ? 'Your Apollo SFS account is unchanged. A security record stays for one year.' : 'Budj.It uses your Apollo SFS account.'}>
+      <div className="mb-4 empty:hidden">
+        {error ? <Banner tone="danger">{ERRORS[error] ?? 'That sign-in didn’t finish. Please try again.'}</Banner>
+          : erased === 'plaid_open' ? <Banner>Budj.It could not end its access at Plaid. Please end it yourself at <a className="font-medium underline" href="https://my.plaid.com">my.plaid.com</a>.</Banner>
+          : erased ? <Banner tone="success">You’re signed out, and Budj.It no longer has access to your banks.</Banner>
+          : signed_out && apollo ? <Banner tone="info">You’re still signed in to Apollo SFS. <a className="font-medium underline" href={APOLLO_URL}>Sign out there</a> to end that session too.</Banner>
+          : null}
+      </div>
+      {options.error ? <ErrorNote error={options.error} retry={() => void options.refetch()} />
+        : apollo === undefined || passThrough ? <div role="status"><span className="sr-only">Loading…</span><Skeleton className="h-9 w-full" /></div>
+        : apollo ? <a href={start} className={`${erased ? 'btn-secondary' : 'btn-primary'} w-full`}>Sign in with Apollo SFS</a>
+        : <LocalSignIn next={safeNext(next)} />}
+    </Frame>
+  );
+}
+
+function Frame({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-10">
       <div className="card w-full max-w-sm p-8">
@@ -46,19 +69,26 @@ export function Login() {
           <BudjitIcon size={26} />
           <span className="text-sm font-semibold tracking-tight text-gray-900">Budj.It</span>
         </div>
-        <h1 className="text-xl font-bold text-gray-900">{signed_out ? 'You’re signed out' : 'Sign in to Budj.It'}</h1>
-        <p className="mt-1 mb-6 text-sm text-gray-500">Budj.It uses your Apollo SFS account.</p>
-        <div className="mb-4 empty:hidden">
-          {error ? <Banner tone="danger">{ERRORS[error] ?? 'That sign-in didn’t finish. Please try again.'}</Banner>
-            : signed_out && apollo ? <Banner tone="info">You’re still signed in to Apollo SFS. <a className="font-medium underline" href={APOLLO_URL}>Sign out there</a> to end that session too.</Banner>
-            : null}
-        </div>
-        {options.error ? <ErrorNote error={options.error} retry={() => void options.refetch()} />
-          : apollo === undefined || passThrough ? <div role="status"><span className="sr-only">Loading…</span><Skeleton className="h-9 w-full" /></div>
-          : apollo ? <a href={start} className="btn-primary w-full">Sign in with Apollo SFS</a>
-          : <LocalSignIn next={safeNext(next)} />}
+        <h1 className="text-xl font-bold text-gray-900">{title}</h1>
+        {note && <p className="mt-1 text-sm text-gray-500">{note}</p>}
+        <div className="mt-6">{children}</div>
       </div>
     </main>
+  );
+}
+
+/** The request to sign out failed. Nothing is shown any more, but only the server can end the session. */
+function SignOutAgain() {
+  const signOut = useMutation({
+    mutationFn: () => api('/auth/logout', { method: 'POST' }),
+    onSuccess: () => leave({ signed_out: 'true' }),
+  });
+  return (
+    <div className="space-y-4">
+      <Banner tone="danger">Budj.It could not be reached to sign you out. On a shared device, try again before you leave.</Banner>
+      {signOut.error ? <ErrorNote error={signOut.error} /> : null}
+      <button className="btn-primary w-full" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? 'Signing out…' : 'Sign out'}</button>
+    </div>
   );
 }
 

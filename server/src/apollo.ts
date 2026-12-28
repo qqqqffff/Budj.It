@@ -1,20 +1,23 @@
 import { z } from 'zod';
-import type { Identity } from './auth.js';
+import type { SignedIn } from './auth.js';
 import type { HandoffConfig } from './config.js';
 import { HttpError } from './errors.js';
+import { readMfa } from './mfa.js';
 
 /** Apollo refused the code: unknown, expired, already used, or a wrong secret. */
 export class HandoffRejected extends Error {}
 
 export interface Handoff {
   /** Spends a one-time code from Apollo's login page and returns who signed in. */
-  redeem(code: string): Promise<Identity>;
+  redeem(code: string): Promise<SignedIn>;
 }
 
 const reply = z.object({
   user_id: z.uuid(),
   username: z.string().min(1).max(254),
   roles: z.array(z.string()),
+  // Read apart from the rest: a bad value means "no proof", not a failed sign-in.
+  mfa: z.unknown().optional(),
 });
 
 export function createHandoff(config: HandoffConfig): Handoff {
@@ -44,7 +47,8 @@ export function createHandoff(config: HandoffConfig): Handoff {
         console.error('apollo handoff redeem returned an unexpected body');
         throw new HttpError(503, 'sign-in is temporarily unavailable');
       }
-      return { userId: body.data.user_id, username: body.data.username, roles: body.data.roles };
+      const { user_id, username, roles, mfa } = body.data;
+      return { userId: user_id, username, roles, mfa: readMfa(mfa) };
     },
   };
 }

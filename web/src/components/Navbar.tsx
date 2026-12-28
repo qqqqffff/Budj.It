@@ -1,20 +1,16 @@
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { MdClose, MdMenu, MdPerson } from 'react-icons/md';
+import { MdClose, MdMenu, MdPerson, MdScience } from 'react-icons/md';
+import type { Me } from '../api';
 import { ACCOUNT_URL, APPS, CURRENT_APP } from '../config/apps';
 import { AppsMenu } from './AppsMenu';
 import { BudjitIcon } from './BudjitIcon';
-
-export interface Viewer {
-  username: string;
-  is_admin: boolean;
-  is_premium: boolean;
-}
 
 const LINKS = [
   { to: '/', label: 'Overview', exact: true },
   { to: '/accounts', label: 'Accounts', exact: false },
   { to: '/connections', label: 'Banks', exact: false },
+  { to: '/profile', label: 'Profile', exact: false },
 ] as const;
 
 const link = 'rounded-md px-3 py-1.5 text-sm text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900';
@@ -28,7 +24,7 @@ const eyebrow = 'px-3 pt-1 pb-0.5 text-xs font-semibold tracking-wider text-gray
  * brand and this app's links on the left; Apps menu, profile chip and sign-out
  * on the right; a hamburger panel below xl.
  */
-export function Navbar({ viewer, signingOut, onSignOut }: { viewer: Viewer; signingOut: boolean; onSignOut: () => void }) {
+export function Navbar({ viewer, signingOut, onSignOut }: { viewer: Me; signingOut: boolean; onSignOut: () => void }) {
   const [open, setOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -58,12 +54,21 @@ export function Navbar({ viewer, signingOut, onSignOut }: { viewer: Viewer; sign
           </Link>
           <div className="hidden items-center gap-1 xl:flex">
             {LINKS.map((l) => (
-              <Link key={l.to} to={l.to} activeOptions={{ exact: l.exact }} className={link} activeProps={{ className: activeLink }}>{l.label}</Link>
+              <Link key={l.to} to={l.to} activeOptions={{ exact: l.exact }} inactiveProps={{ className: link }} activeProps={{ className: activeLink }}>{l.label}</Link>
             ))}
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {viewer.plaid_env === 'sandbox' && (
+            <span
+              title="Bank linking uses Plaid's sandbox: test banks only, no real accounts"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-amber-700"
+            >
+              <MdScience className="text-sm" aria-hidden />
+              Sandbox
+            </span>
+          )}
           <AppsMenu />
           <a
             href={ACCOUNT_URL}
@@ -96,7 +101,7 @@ export function Navbar({ viewer, signingOut, onSignOut }: { viewer: Viewer; sign
       {open && (
         <div ref={panel} className="flex flex-col gap-1 border-b border-gray-200 bg-white px-4 py-3 xl:hidden">
           {LINKS.map((l) => (
-            <Link key={l.to} to={l.to} activeOptions={{ exact: l.exact }} onClick={close} className={mobileLink} activeProps={{ className: mobileActive }}>{l.label}</Link>
+            <Link key={l.to} to={l.to} activeOptions={{ exact: l.exact }} onClick={close} inactiveProps={{ className: mobileLink }} activeProps={{ className: mobileActive }}>{l.label}</Link>
           ))}
           <div className={eyebrow}>Applications</div>
           {APPS.map((app) => (
@@ -127,7 +132,7 @@ function MobileItem({ current, children }: { current?: boolean; children: ReactN
 }
 
 /** Apollo SFS's navbar badge (its GroupBadge colors); plain users have none there either. */
-function AccountBadge({ viewer }: { viewer: Viewer }) {
+function AccountBadge({ viewer }: { viewer: Me }) {
   if (!viewer.is_admin && !viewer.is_premium) return null;
   const [label, colors] = viewer.is_admin ? ['Admin', 'bg-purple-100 text-purple-700'] : ['Premium', 'bg-amber-100 text-amber-700'];
   return <span className={`inline-block shrink-0 rounded-full px-1.5 py-px text-[9px] font-medium whitespace-nowrap ${colors}`}>{label}</span>;

@@ -3,7 +3,8 @@ import { createHandoff } from './apollo.js';
 import { type AppDeps, createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { assertRlsEnforced, createPool } from './db.js';
-import { createKeycloak, jwksUrl } from './keycloak.js';
+import { createDirectory, createKeycloak, jwksUrl } from './keycloak.js';
+import { Maintenance } from './maintenance.js';
 import { createPlaid } from './plaid/client.js';
 import { Worker } from './plaid/worker.js';
 
@@ -20,6 +21,12 @@ if (config.plaid) {
   console.warn('PLAID_CLIENT_ID / PLAID_SECRET are not set: bank linking is disabled');
 }
 
+const maintenance = new Maintenance(
+  { db, tokenKeys: config.tokenKeys, plaid: bank?.plaid },
+  config.accountDeletionCheck ? createDirectory(config) : undefined,
+);
+maintenance.start();
+
 const app = createApp({
   config, db, bank,
   keys: createRemoteJWKSet(new URL(jwksUrl(config.keycloak))),
@@ -33,6 +40,6 @@ const server = app.listen(config.port, config.host, () => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     server.close();
-    void (bank?.worker.stop() ?? Promise.resolve()).then(() => db.end()).then(() => process.exit(0));
+    void Promise.all([bank?.worker.stop(), maintenance.stop()]).then(() => db.end()).then(() => process.exit(0));
   });
 }
