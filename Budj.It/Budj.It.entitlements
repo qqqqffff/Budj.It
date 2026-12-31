@@ -5,6 +5,7 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:budjit.apollo-sfs.com</string>
+		<string>webcredentials:apollo-sfs.com</string>
 	</array>
 </dict>
 </plist>

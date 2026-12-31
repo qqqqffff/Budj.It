@@ -33,6 +33,8 @@ enum ConnectionStatus: String, LenientEnum {
     case loginRequired = "login_required"
     case pendingDisconnect = "pending_disconnect"
     case error
+    /// Permission was withdrawn at the bank or Plaid.
+    case revoked
     static let fallback = ConnectionStatus.error
 }
 
@@ -295,4 +297,28 @@ enum LinkRequest {
         case .chooseAccounts(let id): Body(connectionId: id, chooseAccounts: true)
         }
     }
+}
+
+/// What someone agrees to before linking a bank. The server holds the only copy.
+struct TermsDocument: Decodable {
+    struct Section: Decodable {
+        let title: String
+        let paragraphs: [String]?
+        let bullets: [String]?
+    }
+    struct Link: Decodable {
+        let label: String
+        let url: URL
+    }
+
+    /// Public, so that people can read them before they have an account.
+    static func load() async throws -> TermsDocument { try await APIClient(token: "").get("terms") }
+
+    let version: String
+    let title: String
+    let `operator`: String
+    let intro: String
+    let sections: [Section]
+    let links: [Link]
+    let consent: String
 }

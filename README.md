@@ -280,6 +280,16 @@ A Budj.It session ends after 15 minutes without activity and after 60 minutes in
 bank data and roles are read only at sign-in. Apollo then signs the person in again without a prompt. Signing
 out of Budj.It leaves the Apollo session alone; the profile page can end all Budj.It sessions at once.
 
+**The iOS app** has its own sign-in form for Apollo SFS accounts, and a sign-up form for new ones. Face ID or Touch ID is
+required. Signing up costs a premium subscription ($1 a month or $10 a year, through PayPal), and the account is created only
+when PayPal confirms it. The Budj.It terms are agreed to before paying, and recorded when the new account first signs in. Before releasing the app:
+
+1. Apply [patches/apollo-sfs-paid-signup.patch](patches/apollo-sfs-paid-signup.patch) in the Apollo SFS repository
+   (`git apply`), and follow "Releasing" in its `docs/paid_signup.md`. It also publishes the file that lets iOS use
+   Face ID for `apollo-sfs.com`.
+2. Deploy Budj.It, then set `BUDJIT_REQUIRED_ROLE='premium'` and `BUDJIT_MFA_REQUIRED='true'` and deploy again. With the default
+   role, `admin`, people who pay would still be refused.
+
 `BUDJIT_REQUIRED_ROLE` limits access to one realm role (`admin` by default); leave it empty to let
 everyone in.
 

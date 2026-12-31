@@ -133,6 +133,13 @@ struct APITests {
         #expect(statuses == [.loginRequired, .error])
     }
 
+    @Test func explainsASuspension() {
+        let body = Data(#"{"error":"suspended","violation_code":"payment_failed","comments":"A payment failed."}"#.utf8)
+        let error = APIClient.error(status: 403, body: body, retryAfter: nil)
+        #expect(error.code == "suspended")
+        #expect(error.message.hasPrefix("Your Apollo SFS account is suspended. A payment failed."))
+    }
+
     /// The server refuses unknown or extra fields.
     @Test(arguments: [
         (LinkRequest.add(.loan), #"{"kind":"loan"}"#),
@@ -142,5 +149,80 @@ struct APITests {
     func asksForTheRightLinkToken(request: LinkRequest, expected: String) throws {
         let encoded = try JSONSerialization.jsonObject(with: APIClient.encoder.encode(request.body)) as? NSDictionary
         #expect(try encoded == JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSDictionary)
+    }
+}
+
+struct AccountTests {
+    @Test(arguments: [
+        ("", []),
+        ("correct horse", [PasswordRule.length, .lower, .symbol]),
+        ("Short-1", [.upper, .lower, .number, .symbol]),
+        ("Correct-horse-9", PasswordRule.allCases),
+        ("Correcthorse99", [.length, .upper, .lower, .number]),
+    ])
+    func checksPasswords(password: String, met: [PasswordRule]) {
+        #expect(PasswordRule.allCases.filter { $0.isMet(by: password) } == met)
+    }
+
+    /// The one-time code must never go to another server.
+    @Test func returnsOnlyToBudjit() throws {
+        let server = try #require(URL(string: "https://budjit.apollo-sfs.com"))
+        func back(_ address: String) throws -> URL? {
+            var login = try #require(URL(string: "https://apollo-sfs.com/login?mfa=required"))
+            login.append(queryItems: [URLQueryItem(name: "return", value: address)])
+            return Handoff.returnAddress(in: login.absoluteString, server: server)
+        }
+        let good = "https://budjit.apollo-sfs.com/api/v1/auth/handoff?state=abc"
+        #expect(try back(good)?.absoluteString == good)
+        for bad in ["http://budjit.apollo-sfs.com/x", "https://budjit.apollo-sfs.com.evil.test/x", "https://budjit.apollo-sfs.com:444/x", "/x"] {
+            #expect(try back(bad) == nil, "\(bad)")
+        }
+        #expect(Handoff.returnAddress(in: nil, server: server) == nil)
+    }
+
+    @Test func readsWhySignInWasRefused() {
+        #expect(Handoff.refusal(in: "/login?error=premium") == .premium)
+        #expect(Handoff.refusal(in: "/login?error=mfa") == .mfa)
+        #expect(Handoff.refusal(in: "/login?error=brand_new") == .other)
+        #expect(Handoff.refusal(in: nil) == .other)
+    }
+
+    /// WebAuthn's names must survive the encoder that writes snake case.
+    @Test func encodesPasskeysInWebAuthnsWords() throws {
+        let credential = PasskeyCredential(id: "AQ", response: ["clientDataJSON": "e30", "userHandle": "dQ"])
+        let data = try APIClient.encoder.encode(["credential": credential])
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])["credential"]
+        #expect(object?["rawId"] as? String == "AQ")
+        #expect(object?["type"] as? String == "public-key")
+        #expect(object?["response"] as? [String: String] == ["clientDataJSON": "e30", "userHandle": "dQ"])
+    }
+
+    @Test func readsPasskeyOptions() throws {
+        let json = #"{"publicKey":{"challenge":"-_8","rpId":"apollo-sfs.com","allowCredentials":[{"type":"public-key","id":"AQ"}],"userVerification":"required"}}"#
+        let options = try APIClient.decoder.decode(PasskeyOptions.self, from: Data(json.utf8)).publicKey
+        #expect(options.rpId == "apollo-sfs.com")
+        #expect(Data(base64URL: options.challenge) == Data([0xFB, 0xFF]))
+        #expect(Data([0xFB, 0xFF]).base64URL == "-_8")
+    }
+
+    @Test func continuesOnlyWithAValidForm() {
+        var form = Signup.Form(username: " zoe ", email: "zoe@example.com ", password: "Correct-horse-9", passwordConfirmation: "Correct-horse-9")
+        #expect(form.isAccountValid)
+        #expect(form.trimmed.username == "zoe" && form.trimmed.email == "zoe@example.com")
+        for (field, bad) in [(\Signup.Form.username, "z"), (\.username, "z oe"), (\.email, "zoe"), (\.password, "short"), (\.passwordConfirmation, "Correct-horse-8")] {
+            let good = form[keyPath: field]
+            form[keyPath: field] = bad
+            #expect(!form.isAccountValid, "\(bad)")
+            form[keyPath: field] = good
+        }
+        form.passwordConfirmation = "Correct"
+        #expect(form.confirmationProblem == nil, "still typing")
+        form.passwordConfirmation = "Correct-House"
+        #expect(form.confirmationProblem != nil)
+    }
+
+    @Test func sendsTheSignupFormInTheServersWords() throws {
+        let object = try JSONSerialization.jsonObject(with: APIClient.encoder.encode(Signup.Form())) as? [String: String]
+        #expect(object.map { Set($0.keys) } == ["username", "email", "password", "password_confirmation", "plan"])
     }
 }

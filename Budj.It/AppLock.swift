@@ -6,46 +6,47 @@
 import LocalAuthentication
 import SwiftUI
 
-/// Optional Face ID, Touch ID or passcode check each time the app is opened.
+/// Asks for Face ID, Touch ID or the passcode each time the app is opened. Always
+/// on while someone is signed in: the app shows bank data.
 @MainActor @Observable
 final class AppLock {
-    private static let key = "requireUnlock"
-
-    private(set) var isEnabled: Bool
     private(set) var isLocked: Bool
+    /// False on a device without a passcode, which can't protect anything.
+    private(set) var canUnlock = true
+    /// Whether there is a session to protect.
+    @ObservationIgnored var isArmed: Bool
     @ObservationIgnored private var isAsking = false
 
-    init() {
-        let enabled = UserDefaults.standard.bool(forKey: Self.key)
-        isEnabled = enabled
-        isLocked = enabled
-    }
-
-    /// Changing it either way takes the same check, so a borrowed phone can't turn it off.
-    func setEnabled(_ enabled: Bool) async {
-        guard enabled != isEnabled, await authenticate("Change how Budj.It is locked") else { return }
-        isEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.key)
+    init(isArmed: Bool = SessionToken.load() != nil) {
+        self.isArmed = isArmed
+        isLocked = isArmed
     }
 
     func lock() {
-        if isEnabled { isLocked = true }
+        if isArmed { isLocked = true }
     }
 
     func unlock() async {
-        guard isLocked, await authenticate("Unlock Budj.It") else { return }
-        isLocked = false
+        guard isLocked, !isAsking else { return }
+        isAsking = true
+        defer { isAsking = false }
+        let context = LAContext()
+        canUnlock = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Budj.It")) == true { isLocked = false }
     }
 
     /// Signing out leaves nothing to protect.
-    func release() { isLocked = false }
-
-    private func authenticate(_ reason: String) async -> Bool {
-        guard !isAsking else { return false }
-        isAsking = true
-        defer { isAsking = false }
-        return (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+    func release() {
+        isArmed = false
+        isLocked = false
     }
+
+    /// What this device calls its sensor.
+    static let biometryName: String = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) // fills in the type
+        return context.biometryType == .touchID ? "Touch ID" : "Face ID"
+    }()
 }
 
 struct LockScreen: View {
@@ -56,8 +57,14 @@ struct LockScreen: View {
         VStack(spacing: 20) {
             BudjitIcon(size: 56)
             Text("Budj.It is locked").font(.title3.bold()).foregroundStyle(Theme.textPrimary)
+            if !lock.canUnlock {
+                Text("Set a passcode in this device’s settings. Budj.It needs it to protect your bank data.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textBody)
+                    .multilineTextAlignment(.center)
+            }
             Button("Unlock") { Task { await lock.unlock() } }.buttonStyle(PrimaryButtonStyle())
-            Button("Sign out") { Task { await model.signOut() } }.font(.subheadline)
+            Button("Sign out") { Task { await model.signOut() } }.font(.subheadline).linkStyle()
         }
         .frame(maxWidth: 260)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

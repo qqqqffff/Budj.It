@@ -6,8 +6,14 @@ accounts and the login page, so MFA is built there. Budj.It asks for it and chec
 
 This extends the sign-in handoff in [auth_handoff.md](auth_handoff.md). Nothing in that contract changes.
 
+<<<<<<< Updated upstream
 **Status (2026-12-28):** both sides are built, with authenticator apps and passkeys. Budj.It's check is still switched off
 (`MFA_REQUIRED=false`): see [Switching it on](#switching-it-on).
+=======
+**Status:** both sides are built, and Budj.It's is switched off (`MFA_REQUIRED=false`). Apollo SFS has authenticator apps and
+passkeys (its `docs/mfa.md`). Budj.It accepts both since 2026-12-30: `"method"` may be `"totp"` or `"passkey"`, and where the text
+below says that only an authenticator app counts, a passkey now does too.
+>>>>>>> Stashed changes
 
 ## What the user sees
 

@@ -60,7 +60,7 @@ texts below describe the code as it was before the work (commit `4c027c8`).
 | [SEC-22](#sec-22) | Low | Keep database values out of error logs | A | done |
 | [SEC-23](#sec-23) | Low | Respect expiry of Plaid's webhook keys | B | done |
 | [SEC-24](#sec-24) | Low | Encrypt internal connections | C | done as documentation (README, "Connections inside the server") |
-| [SEC-25](#sec-25) | Info | Requirements before the iOS app handles real data | – | open |
+| [SEC-25](#sec-25) | Info | Requirements before the iOS app handles real data | – | built; see what is left in the task |
 
 | Wave | Lanes (run in parallel) | Waits for |
 |---|---|---|
@@ -94,8 +94,13 @@ Answered by the user on 2026-12-23. These override anything older in this file.
 
 | | Question | Decision |
 |---|---|---|
+<<<<<<< Updated upstream
 | D1 | Multi-factor sign-in? | Yes. Apollo SFS provides it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys count too (decided 2026-12-28). Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
 | D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. It will be encrypted in place, over SSH (2026-12-28). The server uses Plaid's sandbox, with test banks only. |
+=======
+| D1 | Multi-factor sign-in? | Yes. Apollo SFS will provide it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys count too since 2026-12-30. Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
+| D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. How is still to be decided (SEC-06). |
+>>>>>>> Stashed changes
 | D3 | When to stop fetching, and when to erase? | Fetch only when someone signs in or opens Budj.It, at most once every 24 hours, plus a refresh they ask for per institution. Erase records after one year. Erase everything at once when the Apollo SFS account is deleted, or when the user asks on the profile page. |
 | D4 | How much transaction history? | 90 days at first, older on request per account, and the past 14 days on each daily fetch. |
 | D5 | Does the FTC Safeguards Rule apply? | Work as if it does. |
@@ -392,6 +397,15 @@ Before it does: remove in-app registration and password entry; sign in through t
 client; keep tokens in the Keychain, this device only; add Face ID; hide balances in the app switcher; cache nothing in
 plain text. Bans are not known to Keycloak, so SEC-04's check does not cover Bearer tokens: solve that first. The server already refuses to
 link a bank with `terms_required` until the app shows `GET /api/v1/terms` and posts the acceptance.
+
+**Decided otherwise on 2026-12-30:** the owner wants sign-in and sign-up forms inside the app. The app therefore sees
+the password. It sends it only to Apollo SFS, keeps it in memory until Face ID is set up, and never stores it. What it gains:
+no Bearer tokens (it uses the website's handoff and sessions, so SEC-04's limits apply), and a required passkey, so a stolen
+password is not enough. Also done: Keychain on this device only, app lock, cover in the app switcher, nothing cached
+on disk, terms before linking, `X-Background` on polling.
+
+**Left:** apply the Apollo SFS patch, which also makes the handoff refuse banned and suspended accounts (until then it does
+not, whatever Apollo's documentation says); set `BUDJIT_MFA_REQUIRED='true'`; try Face ID on a real device.
 
 ## Checked and sound
 

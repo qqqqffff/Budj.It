@@ -15,6 +15,8 @@ struct BanksPage: View {
     @State private var linkError: APIError?
     /// Counts finished links, to load what they changed.
     @State private var linked = 0
+    /// The link that waits for the terms to be accepted.
+    @State private var needsTerms: LinkRequest?
     @State private var removing: BankConnection?
     @State private var removingId: String?
     @State private var removeError: APIError?
@@ -67,6 +69,13 @@ struct BanksPage: View {
         .fullScreenCover(item: $session) { session in
             session.handler.makePlaidLinkSheet().ignoresSafeArea()
         }
+        .sheet(isPresented: Binding(get: { needsTerms != nil }, set: { if !$0 { needsTerms = nil } })) {
+            TermsSheet {
+                let request = needsTerms
+                needsTerms = nil
+                if let request { Task { await link(request) } }
+            }
+        }
         .alert("Remove \(removing?.institutionName ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { connection in
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { Task { await remove(connection) } }
@@ -98,6 +107,10 @@ struct BanksPage: View {
         } catch {
             isBusy = false
             if error is CancellationError { return }
+            if (error as? APIError)?.code == "terms_required" {
+                needsTerms = request
+                return
+            }
             linkError = error as? APIError ?? APIError(status: 0, message: "Plaid could not be opened. Please try again.")
         }
     }
@@ -188,13 +201,14 @@ private struct ConnectionCard: View {
     let chooseAccounts: () -> Void
     let remove: () -> Void
 
-    private var needsSignIn: Bool { connection.status == .loginRequired || connection.status == .pendingDisconnect }
+    private var needsSignIn: Bool { connection.status == .loginRequired || connection.status == .pendingDisconnect || connection.status == .revoked }
 
     var body: some View {
         CardSection(title: connection.institutionName) {
             switch connection.status {
             case .loginRequired: Badge(text: "Sign-in needed", icon: "exclamationmark.triangle", tone: .danger)
             case .pendingDisconnect: Badge(text: "Expiring soon", icon: "exclamationmark.triangle", tone: .warning)
+            case .revoked: Badge(text: "Access ended", icon: "exclamationmark.triangle", tone: .danger)
             case .ok, .error: Text(connection.refreshedAt == nil ? "Loading…" : "Updated \(Format.ago(connection.refreshedAt))")
             }
         } content: {
@@ -202,6 +216,7 @@ private struct ConnectionCard: View {
                 switch connection.status {
                 case .loginRequired: Notice(text: "\(connection.institutionName) needs you to sign in again. Until then, Budj.It shows the last saved data.")
                 case .pendingDisconnect: Notice(text: "This connection will expire soon. Sign in again to keep it working.")
+                case .revoked: Notice(text: "Access was withdrawn at \(connection.institutionName) or Plaid. Its saved data will be erased unless you sign in again.")
                 case .error: Notice(text: "The last update failed. Budj.It will try again automatically.")
                 case .ok: EmptyView()
                 }

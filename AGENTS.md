@@ -41,12 +41,19 @@ redeems with Apollo (see [auth_handoff.md](auth_handoff.md) for the contract). T
 log codes, cookies or the handoff secret, and never show a Keycloak page. Budj.It's own password
 and social sign-in exist only for local development, when `APOLLO_*` / `HANDOFF_SECRET` are unset.
 
+**The iOS app** has its own sign-in and sign-up forms, which talk to Apollo SFS's API directly
+([Budj.It/Account/](Budj.It/Account/)). It then takes the same handoff as a browser
+([Handoff.swift](Budj.It/API/Handoff.swift)), so the server has no second way in. Never store the password. Face ID or
+Touch ID (an Apollo passkey) is required of everyone, and so is unlocking the app.
+
 ## Boundaries with Apollo SFS
 
 - Never modify Apollo SFS's API (`/home/apollo/apollo-sfs/api`) for Budj.It. The apps stay
   logically separate; integration goes through Budj.It's deploy scripts
   (`deploy/apollo-subapp.sh`), which read what they need (such as `HANDOFF_BUDJIT_SECRET`) from
   Apollo's `.env`.
+- One exception, agreed by the owner on 2026-12-30: sign-up that pays first, for the iOS app. It is delivered as
+  [patches/apollo-sfs-paid-signup.patch](patches/apollo-sfs-paid-signup.patch), to be applied in the Apollo SFS repository.
 - Budj.It's stack shares Apollo's overlay network: address Apollo's services by their
   fully-qualified names (`apollo-sfs_api`), and never name a Budj.It service `api` or `frontend`.
 
@@ -62,7 +69,11 @@ and social sign-in exist only for local development, when `APOLLO_*` / `HANDOFF_
 - Requests the website makes by itself, such as polling, send `X-Background: 1`, so that they do not keep an idle
   session alive.
 - Multi-factor sign-in is enforced in `requireAuth` ([server/src/auth.ts](server/src/auth.ts)) and only an authenticator
+<<<<<<< Updated upstream
   app or a passkey counts, never an emailed code. New routes go behind it, unless someone without a second factor must reach them.
+=======
+  app or a passkey counts. New routes go behind it, unless someone without a second factor must reach them.
+>>>>>>> Stashed changes
 - Record sign-ins, access changes, exports and erasures with [server/src/events.ts](server/src/events.ts). Events and logs
   never hold names, amounts, institutions, tokens or codes; log errors with `describeError` or `describePlaidError`.
 - A new table with user data needs `user_id`, forced row-level security, a place in the export and in `purgeUser`, and a

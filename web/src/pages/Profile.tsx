@@ -46,7 +46,11 @@ export function Profile() {
 
 function Mfa({ mfa }: { mfa: Me['mfa'] }) {
   const setup = mfa.setup_url ?? ACCOUNT_URL;
+<<<<<<< Updated upstream
   const only = 'Codes sent by email do not count.';
+=======
+  const only = 'An authenticator app or a passkey (Face ID, Touch ID or your device’s PIN) counts. Codes sent by email do not.';
+>>>>>>> Stashed changes
   return (
     <Section id="mfa" title="Multi-factor sign-in" aside={
       mfa.state === 'ok' ? <Badge tone="success"><MdCheckCircle aria-hidden />On</Badge>
@@ -54,11 +58,19 @@ function Mfa({ mfa }: { mfa: Me['mfa'] }) {
         : <Badge tone="warning"><MdWarningAmber aria-hidden />Not set up</Badge>
     }>
       <div className="space-y-4 p-5 text-sm text-gray-600">
+<<<<<<< Updated upstream
         {mfa.state === 'off' ? <p>Budj.It will soon ask for a second step at sign-in: an authenticator app or a passkey. You can already set one up in Apollo SFS. {only}</p>
           : mfa.state === 'ok' ? <p>Apollo SFS confirmed your authenticator app or passkey when you signed in. {only}</p>
           : <>
             <Banner>Budj.It shows your bank data, so it opens only after a second step at sign-in. Set that up in Apollo SFS to continue.</Banner>
             <p>Use an authenticator app or a passkey (fingerprint, face, PIN or security key). {only}</p>
+=======
+        {mfa.state === 'off' ? <p>This will come with Apollo SFS. You will then confirm each sign-in with a second step. {only}</p>
+          : mfa.state === 'ok' ? <p>Apollo SFS confirmed your second step when you signed in. {only}</p>
+          : <>
+            <Banner>Budj.It shows your bank data, so it opens only after a second step at sign-in. Set that up in Apollo SFS to continue.</Banner>
+            <p>{only}</p>
+>>>>>>> Stashed changes
           </>}
         {(mfa.state === 'ok' || mfa.state === 'off') && <a href={setup} className="link inline-block">Manage in Apollo SFS</a>}
         {mfa.state === 'setup_required' && <a href={setup} className="btn-primary">Set up in Apollo SFS</a>}

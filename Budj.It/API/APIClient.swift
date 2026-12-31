@@ -12,12 +12,17 @@ struct APIError: LocalizedError {
     let status: Int
     let message: String
     var retryAfter: Int?
+    /// A refusal the app handles itself, e.g. `terms_required`.
+    var code: String?
 
     var errorDescription: String? { message }
 }
 
 struct APIClient {
     let token: String
+    /// Set for requests nobody asked for, such as polling: they must not keep an
+    /// idle session alive (AGENTS.md).
+    var isBackground = false
 
     /// The website's origin. Debug builds accept `-BudjitURL http://localhost:5173`.
     static let baseURL: URL = {
@@ -75,15 +80,31 @@ struct APIClient {
         request.setValue("\(Self.cookieName)=\(token)", forHTTPHeaderField: "Cookie")
         // The server refuses cookie-authenticated changes without its own origin.
         request.setValue(Self.origin, forHTTPHeaderField: "Origin")
+        if isBackground { request.setValue("1", forHTTPHeaderField: "X-Background") }
         if let body {
             request.httpBody = try Self.encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
+        let (data, http) = try await Self.perform(request)
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.error(status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+        }
+        return data
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
+        ) async -> URLRequest? { nil }
+    }
+
+    /// Sends a request to Budj.It or Apollo SFS.
+    static func perform(_ request: URLRequest, followingRedirects: Bool = true) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await Self.session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: followingRedirects ? nil : NoRedirects())
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch is CancellationError {
@@ -94,10 +115,7 @@ struct APIClient {
         guard let http = response as? HTTPURLResponse else {
             throw APIError(status: 0, message: "Something went wrong.")
         }
-        guard (200..<300).contains(http.statusCode) else {
-            throw Self.error(status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
-        }
-        return data
+        return (data, http)
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -110,12 +128,23 @@ struct APIClient {
 
     /// The server's own sentence when it sent one, as on the website.
     static func error(status: Int, body: Data, retryAfter: String?) -> APIError {
-        struct Body: Decodable { let error: String }
+        struct Body: Decodable {
+            let error: String
+            let code: String?
+            let comments: String?
+        }
+        let body = try? JSONDecoder().decode(Body.self, from: body)
         var message = "Something went wrong (\(status))."
-        if let text = try? JSONDecoder().decode(Body.self, from: body).error, let first = text.first {
+        if let text = body?.error, let first = text.first {
             message = first.uppercased() + text.dropFirst()
             if !message.hasSuffix(".") { message += "." }
         }
-        return APIError(status: status, message: message, retryAfter: retryAfter.flatMap(Int.init))
+        // Apollo names a ban or suspension instead of describing it.
+        if let restriction = body?.error, ["banned", "suspended"].contains(restriction) {
+            message = ["Your Apollo SFS account is \(restriction).", body?.comments ?? "", "Write to support@apollo-sfs.com to have it reviewed."]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            return APIError(status: status, message: message, code: restriction)
+        }
+        return APIError(status: status, message: message, retryAfter: retryAfter.flatMap(Int.init), code: body?.code)
     }
 }

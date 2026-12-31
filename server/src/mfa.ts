@@ -4,8 +4,14 @@ import { z } from 'zod';
 export const MFA_MAX_AGE = 12 * 3600;
 
 /**
+<<<<<<< Updated upstream
  * Factors that count. Emailed codes do not: Apollo also resets passwords by email.
  * Apollo accepts a passkey only with a fingerprint, face or PIN.
+=======
+ * Factors that count: an authenticator app, or a passkey, which Apollo accepts only
+ * with a fingerprint, face or PIN. Emailed codes do not: Apollo also resets passwords
+ * by email. Codes by text message are planned; add them here once Apollo has them.
+>>>>>>> Stashed changes
  */
 const ACCEPTED_METHODS = ['totp', 'passkey'];
 

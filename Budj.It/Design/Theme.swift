@@ -84,6 +84,11 @@ extension View {
             .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border) }
     }
 
+    /// `.link`: a tertiary action. Said outright, since text colors are inherited.
+    func linkStyle() -> some View {
+        foregroundStyle(Theme.accent)
+    }
+
     /// `.amount`: money and other figures.
     func amount() -> some View {
         fontWeight(.medium).foregroundStyle(Theme.textPrimary).monospacedDigit()

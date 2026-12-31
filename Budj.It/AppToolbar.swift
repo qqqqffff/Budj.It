@@ -28,7 +28,7 @@ extension View {
 
 private struct AppToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
-    @Environment(AppLock.self) private var lock
+    @State private var isShowingProfile = false
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
@@ -45,16 +45,13 @@ private struct AppToolbar: ViewModifier {
                 }
                 Menu("Account", systemImage: "person.crop.circle") {
                     Section(title) {
-                        Button("Account settings", systemImage: "arrow.up.right") { openURL(PlatformApp.accountURL) }
-                        Toggle("Require Face ID or passcode", isOn: Binding(
-                            get: { lock.isEnabled },
-                            set: { isOn in Task { await lock.setEnabled(isOn) } }
-                        ))
+                        Button("Profile and security", systemImage: "person.badge.shield.checkmark") { isShowingProfile = true }
                     }
                     Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") { Task { await model.signOut() } }
                 }
             }
         }
+        .sheet(isPresented: $isShowingProfile) { ProfilePage() }
     }
 
     private var title: String {

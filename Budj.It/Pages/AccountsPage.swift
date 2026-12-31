@@ -30,7 +30,7 @@ struct AccountsPage: View {
                     if banks.isEmpty {
                         VStack(spacing: 12) {
                             Text("No accounts yet.").foregroundStyle(Theme.textSecondary)
-                            Button("Link a bank", action: showBanks).fontWeight(.medium)
+                            Button("Link a bank", action: showBanks).fontWeight(.medium).linkStyle()
                         }
                         .padding(.vertical, 64)
                         .frame(maxWidth: .infinity)

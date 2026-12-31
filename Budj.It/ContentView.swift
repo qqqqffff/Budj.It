@@ -11,13 +11,19 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
+    /// Whether the app was unlocked since it started. Until then nothing is even
+    /// loaded; later locks cover the screens, which keep their place.
+    @State private var hasOpened = false
 
     var body: some View {
         Group {
             if model.token == nil {
-                SignInPage()
+                AccountFlow(model: model)
+            } else if lock.isLocked && !hasOpened {
+                LockScreen()
             } else {
                 MainTabs()
+                    .onAppear { hasOpened = true }
                     .accessibilityHidden(lock.isLocked)
                     .overlay {
                         if lock.isLocked {
@@ -36,13 +42,22 @@ struct ContentView: View {
             case .active where model.token != nil:
                 Task {
                     await lock.unlock()
+                    guard !lock.isLocked else { return }
+                    await model.recordVisit()
                     await model.loadOverview()
                 }
             default: break
             }
         }
-        .onChange(of: model.token) { _, token in
-            if token == nil { lock.release() }
+        .onChange(of: model.token) { old, token in
+            if token == nil {
+                hasOpened = false
+                lock.release()
+            } else {
+                lock.isArmed = true
+            }
+            // Signing in is a visit too; a renewed session isn't.
+            if old == nil, token != nil { Task { await model.recordVisit() } }
         }
     }
 }
