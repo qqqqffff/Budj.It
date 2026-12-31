@@ -236,6 +236,10 @@ critical, 30 days if high**, counted from the day it is published.
    without them and says on each account what was not provided. Without Recurring Transactions
    there are no estimated bills or pay, only the due dates lenders report.
 
+The iOS app uses the same redirect URI. So that iOS opens it in the app, nginx serves
+`/.well-known/apple-app-site-association` from `deploy/nginx.conf`, and the app needs the matching
+Associated Domains entitlement ([apple_app_site_association.md](apple_app_site_association.md)).
+
 In sandbox, sign in to any test bank with `user_good` / `pass_good`. Remove sandbox banks before
 changing `BUDJIT_PLAID_ENV` to `production`: their tokens do not work there.
 

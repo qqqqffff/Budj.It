@@ -1,7 +1,8 @@
 # Hosting `apple-app-site-association` on the Debian server
 
 iOS uses this file to hand `https://budjit.apollo-sfs.com/plaid-oauth` to the Budj.It app when a
-bank's own site or app finishes signing in. These steps make the server's nginx serve it.
+bank's own site or app finishes signing in. nginx on the Debian server serves the file directly;
+the Budj.It server has no route for it.
 
 ## What has to be true
 
@@ -19,22 +20,11 @@ for it.
 On 30 December 2026 this URL returned the website's HTML, and Apple's cache reported
 `SWCERR00401 Bad JSON content`.
 
-## 1. Add it to the nginx site
+## 1. Where it lives
 
-Edit `deploy/nginx.conf` **in the Budj.It repository**. In the `server` block that listens on 443,
-add this above `location /`:
-
-```nginx
-    # iOS universal link for Plaid's bank sign-in. Apple's servers fetch this, so
-    # no country gate and no session.
-    location = /.well-known/apple-app-site-association {
-        default_type application/json;
-        return 200 '{"applinks":{"details":[{"appIDs":["2R46Z987AY.apollorowe.Budj-It"],"components":[{"/":"/plaid-oauth"}]}]}}';
-    }
-```
-
-The JSON sits in the config, so there is no separate file to copy to the server or to restore after
-a manager handover.
+The JSON is written into `deploy/nginx.conf`, in the `location =
+/.well-known/apple-app-site-association` block of the 443 server. There is no separate file to copy
+to the server or to restore after a manager handover.
 
 Do not edit `/etc/nginx/conf.d/budjit.conf` by hand. The next deploy overwrites it from
 `deploy/nginx.conf`.
@@ -77,7 +67,8 @@ hour before treating an old error as real.
 
 ## 5. Check it on an iPhone
 
-1. In the Apple developer portal, confirm the app ID `apollorowe.Budj-It` has **Associated
+1. In Xcode, under Signing & Capabilities, confirm **Associated Domains** lists
+   `applinks:budjit.apollo-sfs.com`. In the Apple developer portal, confirm the app ID `apollorowe.Budj-It` has **Associated
    Domains** turned on. Xcode's automatic signing normally does this.
 2. Delete the app from the phone and install it again. iOS reads the file at install time.
 3. Paste `https://budjit.apollo-sfs.com/plaid-oauth` into Notes and long-press it. **Open in
@@ -99,5 +90,5 @@ Domains Development on the phone. Remove `?mode=developer` before releasing.
 
 ## When the app ID changes
 
-The server code has the same route (`IOS_APP_ID` in `server/src/app.ts`). nginx answers first in
-production, so change **both** `deploy/nginx.conf` and `IOS_APP_ID`.
+Update the JSON in `deploy/nginx.conf` and the expected value in `server/test/ios.test.ts`, then
+deploy.

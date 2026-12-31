@@ -1,6 +1,15 @@
 {
-  "originHash" : "894d4f4222d19d770bb4a57ec2bc34cf146789204bba8c2013542a28ba6deb9e",
+  "originHash" : "3b98ae74bad7584c7de78e7b65e4e9b34ef6b51149ab985a57f66064a96db928",
   "pins" : [
+    {
+      "identity" : "plaid-link-ios-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/plaid/plaid-link-ios-spm.git",
+      "state" : {
+        "revision" : "6c5340dc4fa4ab5dd1e14468fc63ae6531eaecc4",
+        "version" : "6.5.10"
+      }
+    },
     {
       "identity" : "swiftuiformvalidator",
       "kind" : "remoteSourceControl",

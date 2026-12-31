@@ -7,7 +7,7 @@ import LinkKit
 import SwiftUI
 
 struct BanksPage: View {
-    @Environment(AppModel.self) private var model
+    @SwiftUI.Environment(AppModel.self) private var model
     /// Plaid Link while it is on screen.
     @State private var session: PlaidSession?
     /// From asking for a link token until the server has the new connection.
@@ -163,7 +163,7 @@ private struct LinkKindLabel: View {
 }
 
 private struct LinkKindButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
+    @SwiftUI.Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -233,7 +233,7 @@ private struct ConnectionCard: View {
 
 /// Looks an institution up before linking: not every servicer shares loan details.
 private struct CoverageCheck: View {
-    @Environment(AppModel.self) private var model
+    @SwiftUI.Environment(AppModel.self) private var model
     @State private var text = ""
     @State private var searched = ""
     @State private var results: [Institution]?
