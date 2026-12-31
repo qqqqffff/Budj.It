@@ -1,16 +1,18 @@
 # Security program and incident plan
 
 How Budj.It protects people's financial data, and what to do when something goes wrong. Written
-assuming the FTC Safeguards Rule (16 CFR 314) applies. **This is a draft**: a lawyer should confirm it, and it
-takes effect once the blanks below are filled in.
+assuming the FTC Safeguards Rule (16 CFR 314) applies. A lawyer has not confirmed it yet.
+
+**Internal.** Users accept a version written for them, at the end of the terms ([server/src/terms.ts](server/src/terms.ts)).
+What it promises must stay true: when this file changes, check that one.
 
 ## People
 
 | Role | Who |
 |---|---|
-| Qualified Individual, responsible for this program (314.4(a)) | **To be named** |
-| Stand-in when they cannot be reached | **To be named** |
-| Lawyer to call about a breach | **To be named** |
+| Qualified Individual, responsible for this program (314.4(a)) | Apollo Rowe |
+| Stand-in when they cannot be reached | Nobody yet. If Apollo Rowe cannot be reached, nobody can stop a break-in or unlock the server |
+| Lawyer to call about a breach | Nobody yet. Find one before real bank accounts are linked |
 | Address users write to | privacy@apollo-sfs.com |
 
 ## What is held, and where
@@ -23,6 +25,7 @@ takes effect once the blanks below are filled in.
 | Encrypted backups | `/var/backups/budjit` on the manager | 30 days |
 | Secrets | `deploy/.env` on the manager, and Docker secrets | Until replaced |
 | Backup private key | **Off the server. Write down where:** | As long as any backup exists |
+| Disk passphrase and key header, once the disk is encrypted | **Off the server. Write down where:** | As long as the disk is in use |
 
 Outside companies that handle this data: Plaid (supplies it) and Cloudflare (carries the traffic). Review both
 once a year (314.4(f)).
@@ -31,9 +34,9 @@ once a year (314.4(f)).
 
 | Risk | Answer | Task in [security_review.md](security_review.md) |
 |---|---|---|
-| A stolen password | Multi-factor sign-in, once Apollo SFS has it | SEC-05 |
+| A stolen password | Multi-factor sign-in with an authenticator app or passkey (**built, not switched on yet**) | SEC-05 |
 | A stolen session or shared computer | 15-minute and 60-minute limits, sign out everywhere | SEC-04 |
-| A stolen disk or backup | Encrypted backups; an encrypted disk (**missing**: checked 2026-12-23, so no real bank data until it is done) | SEC-01, SEC-06 |
+| A stolen disk or backup | Encrypted backups; an encrypted disk (**missing**, so no real bank data until [it is done](disk_encryption.md)) | SEC-01, SEC-06 |
 | A leaked secret | Secrets kept out of the environment; replaceable keys | SEC-08, SEC-09 |
 | One user seeing another's data | Row-level security in the database, tested | – |
 | A vulnerable package | Automated checks; critical fixes in 7 days, high in 30 | SEC-15 |
@@ -114,3 +117,4 @@ Within two weeks, write down the cause, what worked, what did not, and the chang
 | Date | What | By |
 |---|---|---|
 | 2026-12-23 | Draft written | |
+| 2026-12-28 | Responsible person named. Users' version added to the terms | |

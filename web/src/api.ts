@@ -220,13 +220,21 @@ export interface Connection {
   accounts: { id: string; name: string; mask: string | null; category: CategoryKey }[];
 }
 
+export interface TermsSection {
+  title: string;
+  paragraphs?: string[];
+  bullets?: string[];
+}
+
 export interface TermsDocument {
   /** Also the effective date, YYYY-MM-DD. */
   version: string;
   title: string;
   operator: string;
   intro: string;
-  sections: { title: string; paragraphs?: string[]; bullets?: string[] }[];
+  sections: TermsSection[];
+  /** Accepted together with the terms. */
+  documents: { title: string; intro: string; sections: TermsSection[] }[];
   links: { label: string; url: string }[];
   consent: string;
 }

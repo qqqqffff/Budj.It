@@ -46,21 +46,21 @@ export function Profile() {
 
 function Mfa({ mfa }: { mfa: Me['mfa'] }) {
   const setup = mfa.setup_url ?? ACCOUNT_URL;
-  const only = 'Only an authenticator app counts. Codes sent by email do not.';
+  const only = 'Codes sent by email do not count.';
   return (
     <Section id="mfa" title="Multi-factor sign-in" aside={
       mfa.state === 'ok' ? <Badge tone="success"><MdCheckCircle aria-hidden />On</Badge>
-        : mfa.state === 'off' ? <Badge>Not available yet</Badge>
+        : mfa.state === 'off' ? <Badge>Not required yet</Badge>
         : <Badge tone="warning"><MdWarningAmber aria-hidden />Not set up</Badge>
     }>
       <div className="space-y-4 p-5 text-sm text-gray-600">
-        {mfa.state === 'off' ? <p>This will come with Apollo SFS. You will then confirm each sign-in with an authenticator app on your phone. {only}</p>
-          : mfa.state === 'ok' ? <p>Apollo SFS confirmed your authenticator app when you signed in. {only}</p>
+        {mfa.state === 'off' ? <p>Budj.It will soon ask for a second step at sign-in: an authenticator app or a passkey. You can already set one up in Apollo SFS. {only}</p>
+          : mfa.state === 'ok' ? <p>Apollo SFS confirmed your authenticator app or passkey when you signed in. {only}</p>
           : <>
             <Banner>Budj.It shows your bank data, so it opens only after a second step at sign-in. Set that up in Apollo SFS to continue.</Banner>
-            <p>You need an authenticator app on your phone. {only}</p>
+            <p>Use an authenticator app or a passkey (fingerprint, face, PIN or security key). {only}</p>
           </>}
-        {mfa.state === 'ok' && <a href={setup} className="link inline-block">Manage in Apollo SFS</a>}
+        {(mfa.state === 'ok' || mfa.state === 'off') && <a href={setup} className="link inline-block">Manage in Apollo SFS</a>}
         {mfa.state === 'setup_required' && <a href={setup} className="btn-primary">Set up in Apollo SFS</a>}
       </div>
     </Section>

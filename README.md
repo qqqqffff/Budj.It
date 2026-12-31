@@ -46,9 +46,9 @@ Before the first run:
   The deploy checks this and stops if it does not.
 - `age` encrypts the backups. The deploy offers to install it with apt.
 
-`BUDJIT_MFA_REQUIRED='true'` in `deploy/.env` lets in only people who signed in with a second factor.
-Leave it out until Apollo SFS supports that ([budjit_mfa_requirement.md](budjit_mfa_requirement.md)):
-with it on and no support, nobody gets past the setup page.
+`BUDJIT_MFA_REQUIRED='true'` in `deploy/.env` lets in only people who signed in with an authenticator
+app or a passkey ([budjit_mfa_requirement.md](budjit_mfa_requirement.md)). Leave it out until the Apollo SFS version
+that supports this is live: before that, nobody gets past the setup page.
 
 **Do not go back to a version before 2.1** once this one has run. The old code cannot open bank tokens stored
 since then, and does not know how data is fetched now. Restore a backup from before the upgrade instead.
@@ -135,10 +135,9 @@ lsblk -s -o NAME,TYPE,MOUNTPOINTS DEVICE                                     # l
 "NOT encrypted" means no LUKS layer was found. A self-encrypting drive or a cloud volume may be encrypted
 all the same: check its own settings. If nothing encrypts it, whoever takes the disk can read all bank data:
 keep `BUDJIT_PLAID_ENV` on `sandbox` until that is fixed.
-The simplest cure is a server installed with full-disk encryption, because `deploy/.env`, Docker's secrets
-(`/var/lib/docker/swarm`) and swap need it too. Otherwise create a LUKS volume, stop Apollo's stack, copy the
-database folder onto it and mount it in the same place. That stops Apollo SFS for a while, and the volume
-has to be unlocked after every reboot. The old copy stays recoverable on the plain disk, even after deleting it.
+[disk_encryption.md](disk_encryption.md) encrypts the whole system disk in place, over SSH. The whole disk, because
+`deploy/.env`, Docker's secrets (`/var/lib/docker/swarm`) and swap need it as much as the database does. From then on
+someone has to type a passphrase over SSH after every restart.
 
 ### Port 8090
 

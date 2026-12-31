@@ -7,8 +7,8 @@ import { ALICE, BOB, type Harness, skip, startHarness } from './harness.js';
 test('changing the terms needs a new version', () => {
   // Changed the wording? Set a new TERMS.version, then update both lines here.
   // Never keep the version: existing acceptances are for the old text.
-  assert.equal(TERMS.version, '2026-12-24');
-  assert.equal(TERMS_SHA256, '674989fec6e36a9689683d3698d6add2101bf9f04141157f4d55a13b492ec136');
+  assert.equal(TERMS.version, '2026-12-28');
+  assert.equal(TERMS_SHA256, '2ff757a03e6a013e4191689a7cb006af400068f96a715b9dbdd3bb62a77d1d81');
 });
 
 describe('accepting the terms before linking a bank', { skip }, () => {
@@ -34,7 +34,9 @@ describe('accepting the terms before linking a bank', { skip }, () => {
   test('the text is public; accepting it needs a signed-in user', async () => {
     const res = await fetch(`${h.url}/terms`);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), TERMS);
+    const body = await res.json();
+    assert.deepEqual(body, TERMS);
+    assert.deepEqual(body.documents.map((d: { title: string }) => d.title), ['Security program', 'Security review, December 2026']);
     assert.equal((await fetch(`${h.url}/terms/acceptance`)).status, 401);
     assert.equal((await fetch(`${h.url}/terms/acceptance`, { method: 'POST' })).status, 401);
   });

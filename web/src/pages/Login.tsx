@@ -19,7 +19,7 @@ const ERRORS: Record<string, string> = {
   access: 'Your account does not have access to Budj.It yet.',
   premium: 'Budj.It needs an Apollo SFS premium subscription.',
   unavailable: 'Sign-in is temporarily unavailable. Please try again in a few minutes.',
-  mfa: 'Apollo SFS didn’t confirm your authenticator app code. Sign in again and enter a new code when asked.',
+  mfa: 'Apollo SFS didn’t confirm your second step. Sign in again and use your authenticator app or passkey when asked.',
   cookies: 'Your browser didn’t keep Budj.It’s sign-in. Allow cookies for this site and try again.',
 };
 

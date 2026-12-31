@@ -53,14 +53,16 @@ and social sign-in exist only for local development, when `APOLLO_*` / `HANDOFF_
 ## Terms and user data
 
 - [server/src/terms.ts](server/src/terms.ts) tells users what is collected, stored, shared and deleted.
-  If your change makes any of it untrue, update the text and its `version` in the same change.
+  If your change makes any of it untrue, update the text and its `version` in the same change. That includes its two
+  `documents`, the users' versions of [security_program.md](security_program.md) and
+  [security_review.md](security_review.md). Never publish those files themselves: they name weak spots.
 - Every route that links or widens a bank connection must stay behind the `accepted` check in
   `server/src/routes/connections.ts`.
 - Banks are fetched only after a visit (`POST /visits`) or when the user asks. Never add a scheduled fetch.
 - Requests the website makes by itself, such as polling, send `X-Background: 1`, so that they do not keep an idle
   session alive.
 - Multi-factor sign-in is enforced in `requireAuth` ([server/src/auth.ts](server/src/auth.ts)) and only an authenticator
-  app counts. New routes go behind it, unless someone without a second factor must reach them.
+  app or a passkey counts, never an emailed code. New routes go behind it, unless someone without a second factor must reach them.
 - Record sign-ins, access changes, exports and erasures with [server/src/events.ts](server/src/events.ts). Events and logs
   never hold names, amounts, institutions, tokens or codes; log errors with `describeError` or `describePlaidError`.
 - A new table with user data needs `user_id`, forced row-level security, a place in the export and in `purgeUser`, and a

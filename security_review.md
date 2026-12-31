@@ -40,8 +40,8 @@ texts below describe the code as it was before the work (commit `4c027c8`).
 | [SEC-02](#sec-02) | High | Stop collecting for people who have left | B | done; try the account check on the real Keycloak |
 | [SEC-03](#sec-03) | High | Record security events | A, B | done |
 | [SEC-04](#sec-04) | High | End sessions on inactivity, ban and request | A, D | done |
-| [SEC-05](#sec-05) | High | Multi-factor sign-in | A, D | Budj.It's side done and switched off; Apollo SFS has to build its side |
-| [SEC-06](#sec-06) | High | Encrypt financial data at rest | C | **open**: checked 2026-12-23, the disk is not encrypted (D2) |
+| [SEC-05](#sec-05) | High | Multi-factor sign-in | A, D | both sides built, with authenticator apps and passkeys; **switch it on** after releasing both (`BUDJIT_MFA_REQUIRED`) |
+| [SEC-06](#sec-06) | High | Encrypt financial data at rest | C | **open**: the disk is not encrypted (D2). Do the steps in [disk_encryption.md](disk_encryption.md) |
 | [SEC-07](#sec-07) | Medium | Keep sign-in codes out of nginx logs | C | done; delete the old logs on the host once |
 | [SEC-08](#sec-08) | Medium | Move secrets out of environment variables | A, C | done; consider changing the old values (README, "Secrets") |
 | [SEC-09](#sec-09) | Medium | Make the encryption key replaceable | E | done: `rotate-key`; `--new-tokens` is untested against Plaid |
@@ -51,7 +51,7 @@ texts below describe the code as it was before the work (commit `4c027c8`).
 | [SEC-13](#sec-13) | Medium | Let people export and erase their data themselves | B, D | done |
 | [SEC-14](#sec-14) | Medium | Collect less transaction history | B, D | done |
 | [SEC-15](#sec-15) | Medium | Automated checks and pinned builds | C | done; has not run on GitHub yet |
-| [SEC-16](#sec-16) | Medium | Written security program and incident plan | lead | draft written ([security_program.md](security_program.md)); you name the people |
+| [SEC-16](#sec-16) | Medium | Written security program and incident plan | lead | written ([security_program.md](security_program.md)), one person responsible; no stand-in or lawyer yet |
 | [SEC-17](#sec-17) | Low | Tie a saved Plaid Link run to its user | D | done |
 | [SEC-18](#sec-18) | Low | Clear the browser on sign-out; add Permissions-Policy | A | done; open Plaid Link once in a browser |
 | [SEC-19](#sec-19) | Low | Check the token issuer | A | done; compare one real token before deploying |
@@ -75,7 +75,9 @@ These could not be tested here:
 2. After: sign in through Apollo SFS, then link and refresh a sandbox bank. Do it once on a phone, with a bank that opens
    its own app (SEC-17, SEC-18).
 3. After: delete a test account in Apollo SFS and check that its data is gone within a few minutes (SEC-02).
-4. Before real banks: encrypt the server's disk (SEC-06). `status` must then report both disks as encrypted.
+4. Before real banks: encrypt the server's disk (SEC-06), until `status` reports both disks as encrypted, and switch
+   multi-factor sign-in on (SEC-05). Then update "What is still open" in [server/src/terms.ts](server/src/terms.ts), which
+   tells users that neither is done and that only test banks are used.
 5. After: check port 8090 from another machine (SEC-10).
 6. After: restore one backup, to learn that the key works (SEC-01).
 
@@ -92,11 +94,12 @@ Answered by the user on 2026-12-23. These override anything older in this file.
 
 | | Question | Decision |
 |---|---|---|
-| D1 | Multi-factor sign-in? | Yes. Apollo SFS will provide it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys may follow. Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
-| D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. How is still to be decided (SEC-06). |
+| D1 | Multi-factor sign-in? | Yes. Apollo SFS provides it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys count too (decided 2026-12-28). Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
+| D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. It will be encrypted in place, over SSH (2026-12-28). The server uses Plaid's sandbox, with test banks only. |
 | D3 | When to stop fetching, and when to erase? | Fetch only when someone signs in or opens Budj.It, at most once every 24 hours, plus a refresh they ask for per institution. Erase records after one year. Erase everything at once when the Apollo SFS account is deleted, or when the user asks on the profile page. |
 | D4 | How much transaction history? | 90 days at first, older on request per account, and the past 14 days on each daily fetch. |
 | D5 | Does the FTC Safeguards Rule apply? | Work as if it does. |
+| D6 | Who sees this file and the security program? | Users accept both before linking a bank (2026-12-28). They get a version written for them, in [server/src/terms.ts](server/src/terms.ts), because the files themselves name weak spots and the response to a break-in. |
 
 ## High
 
@@ -172,7 +175,7 @@ Answered by the user on 2026-12-23. These override anything older in this file.
 - **Standards:** ASVS 7.1.1, 7.3.1, 7.3.2, 7.4.2, 7.4.5, 7.5.2, 8.3.2.
 
 ### SEC-05
-**Multi-factor sign-in.** Decided in D1. Apollo SFS has none yet; Budj.It's side is a check that is off until then.
+**Multi-factor sign-in.** Decided in D1. Both sides are built; Budj.It's check is off until both are released.
 
 - **Problem:** One stolen password opens every linked account's history.
 - **Fix, Apollo SFS (the user's project):** [budjit_mfa_requirement.md](budjit_mfa_requirement.md) says what to build and what to send.
@@ -190,7 +193,7 @@ Answered by the user on 2026-12-23. These override anything older in this file.
   holdings are plain columns ([002_banking.sql](server/db/migrations/002_banking.sql)). The disk is not
   encrypted, so anyone holding it or a copy of the Postgres folder can read them.
 - **Until fixed:** keep `BUDJIT_PLAID_ENV` on `sandbox`, so that no real bank data reaches the disk.
-- **Fix:** Encrypt the whole system disk (LUKS). The database, `deploy/.env`, Docker's secrets and swap are all on
+- **Fix:** Encrypt the whole system disk (LUKS), with the rehearsed steps in [disk_encryption.md](disk_encryption.md). The database, `deploy/.env`, Docker's secrets and swap are all on
   it, so encrypting only the database folder would leave the keys readable. It
   covers a stolen disk and changes no code. It does not stop someone who controls the running server; for
   that, encrypt descriptions, merchant and account names with a key per user. Amounts and dates are used in

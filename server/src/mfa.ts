@@ -3,8 +3,11 @@ import { z } from 'zod';
 /** Seconds a second-factor check stays good; also asked of Apollo's login page. */
 export const MFA_MAX_AGE = 12 * 3600;
 
-/** Factors that count. Emailed codes do not: Apollo also resets passwords by email. */
-const ACCEPTED_METHODS = ['totp'];
+/**
+ * Factors that count. Emailed codes do not: Apollo also resets passwords by email.
+ * Apollo accepts a passkey only with a fingerprint, face or PIN.
+ */
+const ACCEPTED_METHODS = ['totp', 'passkey'];
 
 /** What Apollo says about the second factor (budjit_mfa_requirement.md). */
 export interface MfaReport {

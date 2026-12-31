@@ -11,24 +11,37 @@ import { HttpError } from './errors.js';
  * until both are updated. Every statement here must stay true of the code and
  * the deployment: check it when changing what is collected, stored or deleted.
  */
+export interface TermsSection {
+  title: string;
+  paragraphs?: string[];
+  bullets?: string[];
+}
+
 export interface TermsDocument {
   version: string;
   title: string;
   operator: string;
   intro: string;
-  sections: { title: string; paragraphs?: string[]; bullets?: string[] }[];
+  sections: TermsSection[];
+  /**
+   * Part of what is accepted: security_program.md and security_review.md, as far
+   * as they concern users. Never the files themselves: they say where the weak
+   * spots are and how a break-in is handled.
+   */
+  documents: { title: string; intro: string; sections: TermsSection[] }[];
   links: { label: string; url: string }[];
   /** What the checkbox says. */
   consent: string;
 }
 
 export const TERMS: TermsDocument = {
-  version: '2026-12-24',
+  version: '2026-12-28',
   title: 'Budj.It terms and conditions',
   operator: 'Apollo Software Services',
   intro:
     'These terms cover Budj.It and the financial data you choose to bring into it. Budj.It is operated by Apollo '
-    + 'Software Services (“we”, “us”). You need to accept them before you link a bank, card, loan or investment account.',
+    + 'Software Services (“we”, “us”). You need to accept them before you link a bank, card, loan or investment account. '
+    + 'Two documents at the end are part of them: our security program and our latest security review.',
   sections: [
     {
       title: '1. How these terms fit with Apollo SFS',
@@ -89,6 +102,7 @@ export const TERMS: TermsDocument = {
         + 'additional layer of encryption. No system is perfectly secure, and we cannot guarantee that unauthorized access will never happen.',
         'If we learn that your financial data was accessed without authorization, we will notify you without unreasonable '
         + 'delay and as the law requires.',
+        'The security program and the security review at the end of these terms say more, including what is not done yet.',
       ],
     },
     {
@@ -148,6 +162,89 @@ export const TERMS: TermsDocument = {
       paragraphs: ['For questions, copies of your data, deletion requests or security concerns, write to privacy@apollo-sfs.com.'],
     },
   ],
+  documents: [
+    {
+      title: 'Security program',
+      intro: 'How we protect the financial data you bring into Budj.It.',
+      sections: [
+        {
+          title: 'Who is responsible',
+          paragraphs: [
+            'One person at Apollo Software Services is responsible for the security of Budj.It and for this program. You can '
+            + 'reach them at privacy@apollo-sfs.com, also to report a weakness you have found.',
+          ],
+        },
+        {
+          title: 'What protects your data',
+          bullets: [
+            'Signing in: you use your Apollo SFS account. You can add a second step there, an authenticator app or a passkey. Codes sent by email do not count as one. Once Budj.It requires the second step, it will not show any financial data without it.',
+            'Sessions: Budj.It signs you out after 15 minutes without use, and asks Apollo SFS again after 60 minutes at most. You can sign out on all devices from your profile page.',
+            'Separation: the database itself keeps each person’s records apart from everyone else’s.',
+            'Encryption: connections to Budj.It, the access keys to your banks, and backups are encrypted. The key that opens the backups is not kept on the server.',
+            'Less data: we fetch only while you use Budj.It, start with 90 days of transactions, and delete bank records after one year.',
+            'Records: sign-ins, exports, deletions and refused attempts are recorded, without financial data.',
+            'Software: the packages we use are checked automatically for known weaknesses.',
+          ],
+        },
+        {
+          title: 'Companies that handle your data',
+          bullets: [
+            'Plaid supplies the data from your institutions.',
+            'Cloudflare carries the traffic between you and Budj.It.',
+          ],
+        },
+        {
+          title: 'If something goes wrong',
+          paragraphs: [
+            'We stop the access first, if necessary by turning Budj.It off, and keep the evidence. We then replace the keys '
+            + 'and passwords concerned, and work out whose data was involved. If we cannot rule someone out, we treat them as affected.',
+            'We tell the people affected what happened, which data was involved, what we have done and what they can do. '
+            + 'We also inform the authorities and Plaid where that is required.',
+          ],
+        },
+      ],
+    },
+    {
+      title: 'Security review, December 2026',
+      intro:
+        'What we checked, what we changed and what is still open. We leave out details that would help an attacker.',
+      sections: [
+        {
+          title: 'What was reviewed',
+          paragraphs: [
+            'We reviewed Budj.It’s code and the setup of its server software, using AI tools, against the OWASP Application '
+            + 'Security Verification Standard, the security rules of the US Federal Trade Commission for financial data '
+            + '(the Safeguards Rule) and Plaid’s policies. This was our own review. It was not an independent audit, a '
+            + 'certification or a test by outside attackers.',
+          ],
+        },
+        {
+          title: 'What we found',
+          paragraphs: [
+            'We found no way for one user to read another user’s data, and no critical problem. We did find weaknesses in what surrounds the data, and have since:',
+          ],
+          bullets: [
+            'encrypted the backups, and limited how long they are kept;',
+            'set limits on how long data is kept and how much is fetched;',
+            'given you a way to download and delete your data yourself;',
+            'made deleting your Apollo SFS account delete your Budj.It data too;',
+            'added a security record and shorter sessions, which can be ended on all devices;',
+            'made sure that data is deleted when you withdraw permission at your bank or at Plaid;',
+            'kept passwords, keys and sign-in codes out of settings and logs where they do not belong;',
+            'made it possible to replace the key that protects access to your banks.',
+          ],
+        },
+        {
+          title: 'What is still open',
+          bullets: [
+            'The disk of our server is not encrypted yet. Until it is, we use Budj.It only with Plaid’s test banks, not with real accounts.',
+            'The second step at sign-in is available, but Budj.It does not require it yet.',
+            'Linking has been tried only with Plaid’s test banks.',
+          ],
+        },
+      ],
+    },
+  ],
   links: [
     { label: 'Plaid End User Privacy Policy', url: 'https://plaid.com/legal/#end-user-privacy-policy' },
     { label: 'Plaid Portal', url: 'https://my.plaid.com' },
@@ -155,7 +252,7 @@ export const TERMS: TermsDocument = {
     { label: 'Apollo SFS Privacy Policy', url: 'https://apollo-sfs.com/privacy' },
   ],
   consent:
-    'I have read and agree to these terms, and I authorize Budj.It to collect and store financial data from the accounts I link through Plaid.',
+    'I have read and agree to these terms, including the security program and the security review, and I authorize Budj.It to collect and store financial data from the accounts I link through Plaid.',
 };
 
 /** Fingerprint of the exact text, stored with each acceptance. */

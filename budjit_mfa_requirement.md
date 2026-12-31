@@ -6,7 +6,8 @@ accounts and the login page, so MFA is built there. Budj.It asks for it and chec
 
 This extends the sign-in handoff in [auth_handoff.md](auth_handoff.md). Nothing in that contract changes.
 
-**Status:** Budj.It's side is built and switched off (`MFA_REQUIRED=false`). Apollo SFS has no MFA yet.
+**Status (2026-12-28):** both sides are built, with authenticator apps and passkeys. Budj.It's check is still switched off
+(`MFA_REQUIRED=false`): see [Switching it on](#switching-it-on).
 
 ## What the user sees
 
@@ -54,8 +55,8 @@ trusts only the server-to-server answer below.
 
 | Field | Value |
 |---|---|
-| `enrolled` | `true` when the user has a confirmed authenticator app. Emailed codes do not count |
-| `method` | `"totp"` when an authenticator app was used in this session, otherwise `null`. Budj.It accepts no other value for now |
+| `enrolled` | `true` when the user has a confirmed authenticator app or passkey. Emailed codes do not count |
+| `method` | `"totp"` or `"passkey"` when one was used in this session, otherwise `null`, also after a recovery code. Budj.It accepts no other value |
 | `verified_at` | RFC 3339 time of that check, or `null`. A check made in a different Apollo session must not be reported |
 
 Record these values with the code when it is **issued**, like `roles`.
@@ -64,7 +65,7 @@ Record these values with the code when it is **issued**, like `roles`.
 |---|---|
 | `enrolled: false` | Opens only its profile page, at the multi-factor section |
 | `enrolled: true`, checked within `mfa_max_age` | Opens normally |
-| `enrolled: true`, but `method` is not `"totp"`, or `verified_at` is null or too old | Sends the user back to the login link above |
+| `enrolled: true`, but `method` is neither `"totp"` nor `"passkey"`, or `verified_at` is null or too old | Sends the user back to the login link above |
 | No `mfa` field, or one it cannot read | Refuses access. It never assumes MFA happened |
 
 ### 3. The setup page
@@ -82,11 +83,11 @@ If the page ends up at another address, change `APOLLO_MFA_SETUP_URL` in Budj.It
 
 ## What to build in Apollo SFS
 
-**Factor:** an authenticator app (TOTP). It is the only one Budj.It accepts for now.
+**Factors:** an authenticator app (TOTP) or a passkey, checked with a fingerprint, face or PIN (user verification).
 
 **Emailed codes do not count.** Apollo resets passwords by email, so someone who controls the mailbox would hold
 both factors, and NIST SP 800-63B-4 prohibits email for this. If Apollo offers emailed codes for its own use,
-it must report those users to Budj.It as `enrolled: false` unless they also have an authenticator app.
+it must report those users to Budj.It as `enrolled: false` unless they also have an authenticator app or a passkey.
 
 **Rules**
 
@@ -109,18 +110,11 @@ it must report those users to Budj.It as `enrolled: false` unless they also have
 | Login page and remembered return target | `frontend/src/routes/login.tsx`, `frontend/src/utils/handoff.ts`, `frontend/src/routes/_auth.tsx` |
 | Setup section | `frontend/src/routes/_auth.client/profile.tsx` |
 
-## Later: passkeys
+## Later: passkeys instead of the password
 
-Passkeys resist phishing, which authenticator codes do not, so they are the natural next step. They also
-belong in Apollo SFS, for its own domain (relying party ID `apollo-sfs.com`).
-
-1. **As the second step, after the password.** Apollo's API checks the passkey itself (WebAuthn), and Keycloak does
-   not change. This is the smaller job, and enough for Budj.It.
-2. **Instead of the password.** Apollo's API gets its Keycloak tokens by sending the user's password, so signing in
-   without one needs another way to get them, without showing a Keycloak page. Plan this separately.
-
-Require user verification (fingerprint, face or PIN). Budj.It will then accept `"method": "passkey"`, and `enrolled`
-will be `true` for users who have one. Agree on the release first: until Budj.It is updated, it refuses that value.
+A passkey is the second step after the password today. To use one *instead* of the password, Apollo's API needs another way
+to get its Keycloak tokens, because it now sends the user's password for them, and no Keycloak page may show. Plan this
+separately.
 
 ## How to test it together
 
@@ -129,6 +123,8 @@ will be `true` for users who have one. Agree on the release first: until Budj.It
 | No MFA set up | Lands on Budj.It's profile page at the multi-factor section; other pages and API calls are refused |
 | Sets MFA up from there | Returns to Budj.It without another prompt |
 | Signs in with an authenticator code | Budj.It opens |
+| Signs in with a passkey | Budj.It opens |
+| Signs in with a recovery code | Taken to Apollo's profile page to set up a new factor |
 | Has only emailed codes set up | Treated as no MFA set up |
 | Already signed in to Apollo, never checked | Asked for the second factor only, then Budj.It opens |
 | Last check 13 hours ago | Asked again |
@@ -139,7 +135,8 @@ will be `true` for users who have one. Agree on the release first: until Budj.It
 ## Switching it on
 
 1. Release MFA in Apollo SFS, with the `mfa` field in the redeem reply. Budj.It ignores the field while its check is off.
-2. Set `BUDJIT_MFA_REQUIRED='true'` in Budj.It's `deploy/.env`, and deploy Budj.It.
-3. Everyone is asked at their next sign-in, within 60 minutes. To undo, set it back to `'false'` and deploy.
+2. Deploy a Budj.It that accepts passkeys (`ACCEPTED_METHODS` in `server/src/mfa.ts`), and set up a factor on your own account.
+3. Set `BUDJIT_MFA_REQUIRED='true'` in Budj.It's `deploy/.env`, and deploy Budj.It.
+4. Everyone is asked at their next sign-in, within 60 minutes. To undo, set it back to `'false'` and deploy.
 
-Do not do step 2 first: Budj.It would refuse everyone.
+Do not do step 3 first: Budj.It would refuse everyone.

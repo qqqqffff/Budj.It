@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
 import { MdClose } from 'react-icons/md';
-import { api, ApiError, type TermsAcceptance, type TermsDocument } from '../api';
+import { api, ApiError, type TermsAcceptance, type TermsDocument, type TermsSection } from '../api';
 import { fullDay } from '../format';
 import { ErrorNote, Skeleton, useDialog } from './ui';
 
@@ -11,18 +11,29 @@ export const useTerms = () => useQuery({ queryKey: ['terms'], queryFn: () => api
 export const useTermsAcceptance = () =>
   useQuery({ queryKey: ['terms-acceptance'], queryFn: () => api<TermsAcceptance>('/terms/acceptance') });
 
-/** The document itself, shared by the dialog and the /terms page. */
+function Sections({ sections, heading: Heading }: { sections: TermsSection[]; heading: 'h3' | 'h4' }) {
+  return sections.map((s) => (
+    <section key={s.title} className="space-y-2">
+      <Heading className="font-semibold text-gray-900">{s.title}</Heading>
+      {s.paragraphs?.map((p) => <p key={p}>{p}</p>)}
+      {s.bullets && <ul className="list-disc space-y-1 pl-5">{s.bullets.map((b) => <li key={b}>{b}</li>)}</ul>}
+    </section>
+  ));
+}
+
+/** The terms with the documents that belong to them, shared by the dialog and the /terms page. */
 export function TermsText({ terms }: { terms: TermsDocument }) {
   return (
     <div className="space-y-5 text-sm leading-relaxed text-gray-700">
       <p className="text-xs text-gray-500">{terms.operator} · Effective {fullDay(terms.version)}</p>
       <p>{terms.intro}</p>
-      {terms.sections.map((s) => (
-        <section key={s.title} className="space-y-2">
-          <h3 className="font-semibold text-gray-900">{s.title}</h3>
-          {s.paragraphs?.map((p) => <p key={p}>{p}</p>)}
-          {s.bullets && <ul className="list-disc space-y-1 pl-5">{s.bullets.map((b) => <li key={b}>{b}</li>)}</ul>}
-        </section>
+      <Sections sections={terms.sections} heading="h3" />
+      {terms.documents.map((d) => (
+        <article key={d.title} className="space-y-5 border-t border-gray-200 pt-5">
+          <h3 className="text-base font-semibold text-gray-900">{d.title}</h3>
+          <p>{d.intro}</p>
+          <Sections sections={d.sections} heading="h4" />
+        </article>
       ))}
       <ul className="flex flex-wrap gap-x-4 gap-y-1">
         {terms.links.map((l) => <li key={l.url}><a className="link" href={l.url} target="_blank" rel="noreferrer">{l.label}</a></li>)}
