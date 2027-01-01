@@ -42,6 +42,16 @@ struct Viewer: Decodable {
     let username: String
     let isAdmin: Bool
     let isPremium: Bool
+    /// Nil when the server has no Plaid set up.
+    let plaidEnv: PlaidEnvironment?
+}
+
+enum PlaidEnvironment: String, Decodable { case sandbox, production }
+
+/// What the server tells anyone, signed in or not.
+struct SignInOptions: Decodable {
+    /// Also nil from a server too old to say.
+    let plaidEnv: PlaidEnvironment?
 }
 
 struct Account: Decodable, Identifiable, Hashable {

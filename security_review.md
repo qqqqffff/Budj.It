@@ -94,13 +94,8 @@ Answered by the user on 2026-12-23. These override anything older in this file.
 
 | | Question | Decision |
 |---|---|---|
-<<<<<<< Updated upstream
 | D1 | Multi-factor sign-in? | Yes. Apollo SFS provides it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys count too (decided 2026-12-28). Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
 | D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. It will be encrypted in place, over SSH (2026-12-28). The server uses Plaid's sandbox, with test banks only. |
-=======
-| D1 | Multi-factor sign-in? | Yes. Apollo SFS will provide it, with an authenticator app. Emailed codes do not count (decided later the same day). Passkeys count too since 2026-12-30. Budj.It has the check ready behind a setting and sends people without it to the multi-factor section of its own profile page. The contract is in [budjit_mfa_requirement.md](budjit_mfa_requirement.md). |
-| D2 | Is the server's disk encrypted? | **No.** Checked on the server on 2026-12-23: the database's disk and `/var/backups` are the same plain ext4 partition, with no LUKS layer. Because D5 assumes the Safeguards Rule, it has to be encrypted before real bank data is stored. How is still to be decided (SEC-06). |
->>>>>>> Stashed changes
 | D3 | When to stop fetching, and when to erase? | Fetch only when someone signs in or opens Budj.It, at most once every 24 hours, plus a refresh they ask for per institution. Erase records after one year. Erase everything at once when the Apollo SFS account is deleted, or when the user asks on the profile page. |
 | D4 | How much transaction history? | 90 days at first, older on request per account, and the past 14 days on each daily fetch. |
 | D5 | Does the FTC Safeguards Rule apply? | Work as if it does. |

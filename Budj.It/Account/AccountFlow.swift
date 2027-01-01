@@ -125,6 +125,7 @@ private struct SignInForm: View {
 
     var body: some View {
         AccountCard(title: "Sign in to Budj.It", subtitle: "Use your Apollo SFS account.") {
+            if model.isSandbox { SandboxBadge() }
             if flow.error == nil {
                 switch model.signedOutReason {
                 case .fresh: EmptyView()
@@ -154,6 +155,7 @@ private struct SignInForm: View {
                 .linkStyle()
                 .frame(minHeight: 44)
         }
+        .task { await model.loadOptions() }
     }
 
     private func submit() {

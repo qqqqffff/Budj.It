@@ -15,14 +15,9 @@ test('only a readable, recent, past check satisfies the requirement', () => {
   const good = { enrolled: true, method: 'totp', verified_at: ago(60).toISOString() };
   assert.equal(state(good), 'ok');
   assert.equal(state({ ...good, method: 'passkey' }), 'ok');
-<<<<<<< Updated upstream
   assert.equal(state({ ...good, method: 'passkey', verified_at: ago(MFA_MAX_AGE + 5).toISOString() }), 'sign_in_required');
   // Readable, so not a broken reply, but not a factor that counts.
   for (const method of ['email', 'recovery', 'Passkey', 'TOTP', 'totp ', '']) {
-=======
-  // Readable, so not a broken reply, but not a factor that counts.
-  for (const method of ['email', 'sms', 'recovery', 'TOTP', 'totp ', '']) {
->>>>>>> Stashed changes
     assert.equal(readMfa({ ...good, method })?.method, method);
     assert.equal(state({ ...good, method }), 'sign_in_required', method);
   }
@@ -151,11 +146,7 @@ for (const mfa of [true, false]) {
     test('a fresh sign-in without a usable check stops at the sign-in page instead of looping', async () => {
       const refused = [
         undefined, checked(MFA_MAX_AGE + 60), checked(-60), { enrolled: true, method: null, verifiedAt: null },
-<<<<<<< Updated upstream
         { ...checked(60), method: 'email' }, { ...checked(60), method: 'recovery' },
-=======
-        { ...checked(60), method: 'email' }, { ...checked(60), method: 'sms' },
->>>>>>> Stashed changes
       ];
       for (const report of refused) {
         const { location, cookie } = await signIn(report);

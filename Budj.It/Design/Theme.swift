@@ -279,6 +279,22 @@ struct Badge: View {
     }
 }
 
+/// Shown while banks are Plaid's test ones, as in the website's navbar.
+struct SandboxBadge: View {
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { parts }
+            VStack(alignment: .leading, spacing: 4) { parts }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var parts: some View {
+        Badge(text: "Sandbox", icon: "flask", tone: .warning)
+        Text("Test banks only, no real accounts").font(.caption).foregroundStyle(Theme.textSecondary)
+    }
+}
+
 /// Placeholder blocks shaped like the page they stand in for.
 struct PageSkeleton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -13,6 +13,7 @@ struct OverviewPage: View {
     var body: some View {
         NavigationStack(path: $path) {
             Page {
+                if model.isSandbox { SandboxBadge() }
                 if let overview = model.overview {
                     if overview.connections.isEmpty {
                         Welcome(showBanks: showBanks)

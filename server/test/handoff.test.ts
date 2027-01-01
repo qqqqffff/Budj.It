@@ -38,7 +38,7 @@ describe('sign-in through Apollo SFS', { skip }, () => {
   const issue = (code: string, roles = ['admin']) => h.codes.set(code, { userId: ALICE, username: 'alice', roles });
 
   test('options tell the website to use Apollo', async () => {
-    assert.deepEqual(await (await get('/auth/options')).json(), { apollo: true });
+    assert.deepEqual(await (await get('/auth/options')).json(), { apollo: true, plaid_env: 'sandbox' });
   });
 
   test('start sends the browser to Apollo with a return URL on this site', async () => {

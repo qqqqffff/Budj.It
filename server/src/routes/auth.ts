@@ -58,9 +58,12 @@ export function authRoutes({ config, db, keycloak, sessions, verify, signedIn, h
       .catch((err) => console.error('could not record a refused sign-in:', describeError(err)));
   };
 
-  /** What the sign-in page offers: Apollo's login page, or (in development) its own form. */
+  /**
+   * What the sign-in page offers: Apollo's login page, or (in development) its own form.
+   * It also says whether banks are Plaid's test ones, which the CSP header already tells anyone.
+   */
   router.get('/options', (_req, res) => {
-    res.json({ apollo: handoff !== undefined });
+    res.json({ apollo: handoff !== undefined, plaid_env: config.plaid?.env ?? null });
   });
 
   // Where the website sends anyone without a session. With the handoff on, the

@@ -17,6 +17,9 @@ final class AppModel {
     private(set) var token: String?
     private(set) var signedOutReason = SignedOutReason.fresh
     private(set) var viewer: Viewer?
+    private(set) var options: SignInOptions?
+    /// Banks are Plaid's test ones, so nothing shown is a real account.
+    var isSandbox: Bool { (viewer?.plaidEnv ?? options?.plaidEnv) == .sandbox }
     private(set) var overview: Overview?
     private(set) var overviewError: APIError?
     private(set) var connections: [BankConnection]?
@@ -34,8 +37,9 @@ final class AppModel {
 
     #if DEBUG
     /// For previews.
-    init(overview: Overview) {
+    init(overview: Overview, plaidEnv: PlaidEnvironment? = .sandbox) {
         token = "preview"
+        options = SignInOptions(plaidEnv: plaidEnv)
         self.overview = overview
         overviewLoadedAt = .distantFuture
         overviewDay = Format.today()
@@ -148,6 +152,12 @@ final class AppModel {
     }
 
     // MARK: Shared data
+
+    /// For the sign-in page. Without an answer it simply shows no badge.
+    func loadOptions() async {
+        guard options == nil else { return }
+        options = try? await APIClient(token: "").get("auth/options")
+    }
 
     func loadViewer() async {
         guard viewer == nil else { return }

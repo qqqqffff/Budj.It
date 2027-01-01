@@ -226,3 +226,18 @@ struct AccountTests {
         #expect(object.map { Set($0.keys) } == ["username", "email", "password", "password_confirmation", "plan"])
     }
 }
+
+@MainActor
+struct SandboxTests {
+    @Test(arguments: [(PlaidEnvironment?.some(.sandbox), true), (.some(.production), false), (nil, false)])
+    func showsTheBadgeOnlyInSandbox(env: PlaidEnvironment?, expected: Bool) {
+        #expect(AppModel(overview: .sample, plaidEnv: env).isSandbox == expected)
+    }
+
+    @Test func readsTheEnvironmentAndToleratesOlderServers() throws {
+        let decode = { (json: String) in try APIClient.decoder.decode(SignInOptions.self, from: Data(json.utf8)).plaidEnv }
+        #expect(try decode(#"{"apollo":true,"plaid_env":"sandbox"}"#) == .sandbox)
+        #expect(try decode(#"{"apollo":true,"plaid_env":null}"#) == nil)
+        #expect(try decode(#"{"apollo":true}"#) == nil)
+    }
+}

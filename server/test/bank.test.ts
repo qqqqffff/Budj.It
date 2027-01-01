@@ -189,7 +189,7 @@ describe('web sessions', { skip }, () => {
   });
 
   test('without Apollo, the website signs in with its own form', async () => {
-    assert.deepEqual(await (await fetch(`${h.url}/auth/options`)).json(), { apollo: false });
+    assert.deepEqual(await (await fetch(`${h.url}/auth/options`)).json(), { apollo: false, plaid_env: 'sandbox' });
     const start = (next: string) => fetch(`${h.url}/auth/start?next=${encodeURIComponent(next)}`, { redirect: 'manual' });
     assert.equal((await start('/')).headers.get('location'), '/login');
     assert.equal((await start('/accounts')).headers.get('location'), '/login?next=%2Faccounts');

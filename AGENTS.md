@@ -69,11 +69,7 @@ Touch ID (an Apollo passkey) is required of everyone, and so is unlocking the ap
 - Requests the website makes by itself, such as polling, send `X-Background: 1`, so that they do not keep an idle
   session alive.
 - Multi-factor sign-in is enforced in `requireAuth` ([server/src/auth.ts](server/src/auth.ts)) and only an authenticator
-<<<<<<< Updated upstream
   app or a passkey counts, never an emailed code. New routes go behind it, unless someone without a second factor must reach them.
-=======
-  app or a passkey counts. New routes go behind it, unless someone without a second factor must reach them.
->>>>>>> Stashed changes
 - Record sign-ins, access changes, exports and erasures with [server/src/events.ts](server/src/events.ts). Events and logs
   never hold names, amounts, institutions, tokens or codes; log errors with `describeError` or `describePlaidError`.
 - A new table with user data needs `user_id`, forced row-level security, a place in the export and in `purgeUser`, and a
