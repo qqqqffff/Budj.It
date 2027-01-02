@@ -50,7 +50,7 @@ export function goalRoutes(db: Db): Router {
   const router = Router();
 
   router.get('/', async (req, res) => {
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(`${GOAL_QUERY} ORDER BY g.priority DESC, g.created_at`),
     );
     res.json({ goals: rows });
@@ -58,7 +58,7 @@ export function goalRoutes(db: Db): Router {
 
   router.post('/', async (req, res) => {
     const g = create.parse(req.body);
-    const goal = await withUser(db, req.userId, async (c) => {
+    const goal = await withUser(db, req.scope, async (c) => {
       const { rows } = await c.query(
         `INSERT INTO goals
            (user_id, name, kind, target_cents, starting_cents, target_date, priority, status, currency)
@@ -72,13 +72,13 @@ export function goalRoutes(db: Db): Router {
 
   router.get('/:id', async (req, res) => {
     const goalId = id.parse(req.params.id);
-    res.json(await withUser(db, req.userId, (c) => findGoal(c, goalId)));
+    res.json(await withUser(db, req.scope, (c) => findGoal(c, goalId)));
   });
 
   router.patch('/:id', async (req, res) => {
     const goalId = id.parse(req.params.id);
     const set = setClause(update.parse(req.body), 2);
-    const goal = await withUser(db, req.userId, async (c) => {
+    const goal = await withUser(db, req.scope, async (c) => {
       await c.query(`UPDATE goals SET ${set.sql} WHERE id = $1`, [goalId, ...set.values]);
       return findGoal(c, goalId);
     });
@@ -87,7 +87,7 @@ export function goalRoutes(db: Db): Router {
 
   router.delete('/:id', async (req, res) => {
     const goalId = id.parse(req.params.id);
-    const { rowCount } = await withUser(db, req.userId, (c) =>
+    const { rowCount } = await withUser(db, req.scope, (c) =>
       c.query('DELETE FROM goals WHERE id = $1', [goalId]),
     );
     if (!rowCount) throw notFound();
@@ -96,7 +96,7 @@ export function goalRoutes(db: Db): Router {
 
   router.get('/:id/contributions', async (req, res) => {
     const goalId = id.parse(req.params.id);
-    const rows = await withUser(db, req.userId, async (c) => {
+    const rows = await withUser(db, req.scope, async (c) => {
       await findGoal(c, goalId);
       const result = await c.query(
         `SELECT id, amount_cents, occurred_on, created_at FROM goal_contributions
@@ -111,7 +111,7 @@ export function goalRoutes(db: Db): Router {
   router.post('/:id/contributions', async (req, res) => {
     const goalId = id.parse(req.params.id);
     const body = contribution.parse(req.body);
-    const row = await withUser(db, req.userId, async (c) => {
+    const row = await withUser(db, req.scope, async (c) => {
       await findGoal(c, goalId);
       const { rows } = await c.query(
         `INSERT INTO goal_contributions (goal_id, user_id, amount_cents, occurred_on)
@@ -127,7 +127,7 @@ export function goalRoutes(db: Db): Router {
   router.delete('/:id/contributions/:contributionId', async (req, res) => {
     const goalId = id.parse(req.params.id);
     const contributionId = id.parse(req.params.contributionId);
-    const { rowCount } = await withUser(db, req.userId, (c) =>
+    const { rowCount } = await withUser(db, req.scope, (c) =>
       c.query('DELETE FROM goal_contributions WHERE id = $1 AND goal_id = $2', [contributionId, goalId]),
     );
     if (!rowCount) throw notFound();
@@ -139,7 +139,7 @@ export function goalRoutes(db: Db): Router {
     const goalId = id.parse(req.params.id);
     const today = new Date();
     const since = addMonths(today, -3).toISOString().slice(0, 10);
-    const projection = await withUser(db, req.userId, async (c) => {
+    const projection = await withUser(db, req.scope, async (c) => {
       const goal = await findGoal(c, goalId);
       const { rows } = await c.query(
         `SELECT COALESCE(SUM(amount_cents), 0)::bigint AS total FROM goal_contributions

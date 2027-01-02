@@ -3,11 +3,11 @@ import { type RequestHandler } from 'express';
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from 'jose';
 import type pg from 'pg';
 import { sha256 } from '../crypto.js';
-import { withUser, type Db } from '../db.js';
-import { HttpError } from '../errors.js';
+import { type Environment, withUser, type Db } from '../db.js';
+import { HttpError, notFound } from '../errors.js';
 import { accessWithdrawn, type Plaid } from './client.js';
 import { markRevoked } from './refresh.js';
-import type { Worker } from './worker.js';
+import type { Banks } from './worker.js';
 
 const KEY_CACHE_MS = 24 * 3_600_000;
 
@@ -48,20 +48,25 @@ interface Payload {
 }
 
 /** Webhooks only flag a connection; the worker does the fetching, so replays are harmless. */
-export function webhookHandler(db: Db, plaid: Plaid, worker: Worker): RequestHandler {
-  const verify = createWebhookVerifier(plaid);
+export function webhookHandler(db: Db, banks: Banks): RequestHandler {
+  const verifiers = new Map(Object.entries(banks).map(([environment, { plaid }]) => [environment, createWebhookVerifier(plaid)]));
   return async (req, res) => {
+    // Banks linked before the address named an environment were all sandbox ones
+    // (009_environments.sql). Each environment signs for itself, so a wrong name gets nowhere.
+    const environment = (req.query.environment ?? 'sandbox') as Environment;
+    const verify = verifiers.get(environment);
+    if (!verify) throw notFound();
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     await verify(req.get('plaid-verification'), body);
     const event = JSON.parse(body.toString('utf8')) as Payload;
     const { rows } = await db.query('SELECT connection_owner($1) AS user_id', [event.item_id ?? '']);
     const userId = rows[0]?.user_id as string | null;
     if (userId) {
-      await withUser(db, userId, async (c) => {
+      await withUser(db, { userId, environment }, async (c) => {
         const { rows: [connection] } = await c.query('SELECT id FROM connections WHERE plaid_item_id = $1 FOR UPDATE', [event.item_id]);
         if (connection) await apply(c, event, userId, connection.id);
       });
-      worker.kick();
+      banks[environment]!.worker.kick();
     }
     res.status(200).end();
   };

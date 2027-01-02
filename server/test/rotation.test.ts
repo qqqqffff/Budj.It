@@ -253,10 +253,10 @@ describe('rotating the key', { skip }, () => {
     test('stores the new tokens under the current key, and repeating it with the same time does nothing more', async () => {
       const ids = [await link(1, 'v1'), await link(2, oldRing), await link(3, both)];
       const leaked = now();
-      assert.deepEqual(await replaceTokens(h.db, both, fake.plaid, leaked), { replaced: 3, busy: [], unreadable: [], dead: [], failed: [] });
+      assert.deepEqual(await replaceTokens(h.db, both, { sandbox: fake.plaid }, leaked), { replaced: 3, busy: [], unreadable: [], dead: [], failed: [] });
       assert.deepEqual(await Promise.all(ids.map((id) => tokenOf(id))), ['access-new-1', 'access-new-2', 'access-new-3']);
       assert.equal(await leases(), 0);
-      assert.equal((await replaceTokens(h.db, both, fake.plaid, leaked)).replaced, 0);
+      assert.equal((await replaceTokens(h.db, both, { sandbox: fake.plaid }, leaked)).replaced, 0);
       assert.equal(fake.calls.invalidate!.length, 3);
     });
 
@@ -268,10 +268,10 @@ describe('rotating the key', { skip }, () => {
       let refreshed: number | undefined;
       fake.state.before = async (name) => {
         if (name !== 'invalidate') return;
-        claimed = (await h.db.query("SELECT * FROM claim_queued_connection(interval '1 minute')")).rows;
+        claimed = (await h.db.query("SELECT * FROM claim_queued_connection(interval '1 minute', 'sandbox')")).rows;
         refreshed = (await h.call(ALICE, 'POST', `/connections/${free}/refresh`)).status;
       };
-      const result = await replaceTokens(h.db, both, fake.plaid, now());
+      const result = await replaceTokens(h.db, both, { sandbox: fake.plaid }, now());
       assert.deepEqual([result.replaced, result.busy], [1, [busy]]);
       assert.deepEqual(claimed, []);
       assert.equal(refreshed, 409);
@@ -287,7 +287,7 @@ describe('rotating the key', { skip }, () => {
       fake.state.before = (name, req) => {
         fake.state.failing.invalidate = { 'token-1': 'INTERNAL_SERVER_ERROR', 'token-3': 'ITEM_NOT_FOUND' }[req.access_token as string];
       };
-      const result = await replaceTokens(h.db, both, fake.plaid, now());
+      const result = await replaceTokens(h.db, both, { sandbox: fake.plaid }, now());
       assert.deepEqual(result, { replaced: 1, busy: [], unreadable: [lost], dead: [dead], failed: [failing] });
       assert.equal(await leases(), 0);
       assert.equal(await tokenOf(failing, both), 'token-1');
@@ -300,13 +300,13 @@ describe('rotating the key', { skip }, () => {
       const id = await link(1, 'v1');
       t.mock.method(console, 'error', () => {});
       const db = interrupted(async (n) => { if (n === 1) throw new Error('connection lost'); });
-      assert.equal((await replaceTokens(db, both, fake.plaid, now())).replaced, 1);
+      assert.equal((await replaceTokens(db, both, { sandbox: fake.plaid }, now())).replaced, 1);
       assert.equal(await tokenOf(id), 'access-new-1');
     });
 
     test('a reseal at the same moment cannot bring the old token back', async () => {
       const id = await link(1, 'v1');
-      const db = interrupted(async (n) => { if (n === 1) await replaceTokens(h.db, both, fake.plaid, now()); });
+      const db = interrupted(async (n) => { if (n === 1) await replaceTokens(h.db, both, { sandbox: fake.plaid }, now()); });
       assert.deepEqual(await resealTokens(db, both), { resealed: 0, unreadable: [], left: 0 });
       assert.equal(await tokenOf(id), 'access-new-1');
     });
@@ -320,7 +320,7 @@ describe('rotating the key', { skip }, () => {
         removal = (await h.call(ALICE, 'DELETE', `/connections/${first}`)).status;
         return answer;
       } } as typeof fake.plaid;
-      assert.deepEqual(await replaceTokens(h.db, both, plaid, now()), { replaced: 0, busy: [], unreadable: [], dead: [], failed: [] });
+      assert.deepEqual(await replaceTokens(h.db, both, { sandbox: plaid }, now()), { replaced: 0, busy: [], unreadable: [], dead: [], failed: [] });
       assert.equal(removal, 204);
       assert.equal(await count(), 0);
       assert.equal(fake.calls.itemRemove!.at(-1).access_token, 'access-new-1');
@@ -331,7 +331,7 @@ describe('rotating the key', { skip }, () => {
       fake.state.before = async (name) => {
         if (name !== 'itemRemove' || replaced) return;
         replaced = true;
-        await replaceTokens(h.db, both, fake.plaid, now());
+        await replaceTokens(h.db, both, { sandbox: fake.plaid }, now());
       };
       assert.equal((await h.call(ALICE, 'DELETE', `/connections/${second}`)).status, 204);
       assert.equal(await count(), 0);

@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { MdClose, MdMenu, MdPerson, MdScience } from 'react-icons/md';
+import { MdAccountBalance, MdClose, MdMenu, MdPerson, MdScience } from 'react-icons/md';
 import type { Me } from '../api';
 import { ACCOUNT_URL, APPS, CURRENT_APP } from '../config/apps';
 import { AppsMenu } from './AppsMenu';
@@ -67,6 +67,15 @@ export function Navbar({ viewer, signingOut, onSignOut }: { viewer: Me; signingO
             >
               <MdScience className="text-sm" aria-hidden />
               Sandbox
+            </span>
+          )}
+          {viewer.plaid_env === 'production' && viewer.environments.length > 0 && (
+            <span
+              title="This session shows real bank accounts. You can switch on your profile page"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-gray-700"
+            >
+              <MdAccountBalance className="text-sm" aria-hidden />
+              Production
             </span>
           )}
           <AppsMenu />

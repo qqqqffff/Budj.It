@@ -1,7 +1,7 @@
 import type { RequestHandler } from 'express';
 import { errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import type { Config } from './config.js';
-import type { Db } from './db.js';
+import type { Db, Environment } from './db.js';
 import { HttpError } from './errors.js';
 import { recordEvent } from './events.js';
 import { type MfaReport, type MfaState, mfaState } from './mfa.js';
@@ -17,13 +17,28 @@ export interface Identity {
 /** Someone's identity with what Apollo reported about their second factor, if anything. */
 export interface SignedIn extends Identity {
   mfa?: MfaReport;
+  /** Apollo lets this account in without premium (see `mayTest`). */
+  testing?: TestingAccess;
+  /** What this session was switched to, if anything. */
+  environment?: Environment;
+}
+
+/**
+ * An account that was opened, or given access, while Budj.It was being tested,
+ * with a payment that was not real. Apollo decides who has this and for how long.
+ */
+export interface TestingAccess {
+  /** The end of the grace period. Null until the test is over. */
+  until: Date | null;
 }
 
 declare global {
   namespace Express {
     interface Request {
       userId: string;
-      identity: Identity;
+      identity: SignedIn;
+      /** Whose account data, and from which environment. */
+      scope: { userId: string; environment: Environment };
       mfaState: MfaState;
     }
   }
@@ -71,9 +86,22 @@ export function createVerifier({ publicUrl, realm }: Config['keycloak'], keys: J
   };
 }
 
-export function assertAllowed(config: Config, who: Identity): void {
+export const isAdmin = (who: Identity) => who.roles.includes('admin');
+
+/**
+ * Who gets in without premium: everyone while there are only test banks, and
+ * afterwards testing accounts for their grace period. The app asks people to
+ * subscribe meanwhile, but lets them go on without.
+ */
+export function mayTest(config: Config, { testing }: SignedIn): boolean {
+  if (config.plaid?.env === 'sandbox') return true;
+  return testing?.until ? testing.until.getTime() > Date.now() : false;
+}
+
+export function assertAllowed(config: Config, who: SignedIn): void {
   const role = config.requiredRole;
-  if (!role || who.roles.includes(role) || who.roles.includes('admin')) return;
+  if (!role || who.roles.includes(role) || isAdmin(who)) return;
+  if (role === 'premium' && mayTest(config, who)) return;
   throw role === 'premium'
     ? new HttpError(402, 'Budj.It needs an Apollo SFS premium subscription')
     : new HttpError(403, 'your account does not have access to Budj.It yet');
@@ -130,6 +158,9 @@ export function requireAuth({ config, verify, sessions, recordRefusal }: AuthDep
     }
     req.identity = who;
     req.userId = who.userId;
+    // Checked on every request: someone who is no longer an admin is back where everyone is.
+    const switched = isAdmin(who) && who.environment === config.otherPlaid?.env ? who.environment : undefined;
+    req.scope = { userId: who.userId, environment: switched ?? config.environment };
     req.mfaState = state;
     next();
   };

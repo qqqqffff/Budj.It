@@ -239,8 +239,30 @@ The iOS app uses the same redirect URI. So that iOS opens it in the app, nginx s
 `/.well-known/apple-app-site-association` from `deploy/nginx.conf`, and the app needs the matching
 Associated Domains entitlement ([apple_app_site_association.md](apple_app_site_association.md)).
 
-In sandbox, sign in to any test bank with `user_good` / `pass_good`. Remove sandbox banks before
-changing `BUDJIT_PLAID_ENV` to `production`: their tokens do not work there.
+In sandbox, sign in to any test bank with `user_good` / `pass_good`.
+
+### Sandbox and production
+
+Banks, budgets and goals belong to the environment they were made in, and the database shows a request only one of the
+two (`009_environments.sql`). Everything from before that migration counts as sandbox data. After changing
+`BUDJIT_PLAID_ENV`, everyone starts empty and the other environment's data stays where it is.
+
+**Admins can switch** their own session on the profile page, in the app and on the website. It lasts until they sign in
+again (in the app, until they sign out). Set both `BUDJIT_PLAID_SECRET` (production) and `BUDJIT_PLAID_SANDBOX_SECRET`.
+From sandbox the switch to production is left out while the database's disk is not encrypted, because the terms promise
+no real bank data until then. Exports contain both environments, and deleting one's data deletes both.
+
+**Without premium:** in the sandbox every Apollo account may use Budj.It. The app asks for a (test) subscription at sign-in, and
+that can be skipped. In production it can't, except by testing accounts during their 7 days. Admins are never asked. This
+needs `BUDJIT_REQUIRED_ROLE='premium'`; with `admin`, nobody else gets in anywhere.
+
+An image from before the migration finds no data at all, so go back only together with a backup.
+
+**Going from testing to production:**
+
+1. In Apollo's `.env` set `SIGNUP_SANDBOX_ENABLED=false` and redeploy its api. This starts the 7 days for testing accounts
+   and emails them. 90 days later, accounts that were opened for testing and never subscribed are deleted.
+2. Set `BUDJIT_PLAID_ENV='production'` and deploy. The deploy refuses while the setting above is still on.
 
 Not every loan servicer shares its data with Plaid. **Banks > Check what an institution supports**
 shows whether yours (MOHELA, AES, …) offers loan details before you link it.
@@ -280,14 +302,25 @@ A Budj.It session ends after 15 minutes without activity and after 60 minutes in
 bank data and roles are read only at sign-in. Apollo then signs the person in again without a prompt. Signing
 out of Budj.It leaves the Apollo session alone; the profile page can end all Budj.It sessions at once.
 
-**The iOS app** has its own sign-in form for Apollo SFS accounts, and a sign-up form for new ones. Face ID or Touch ID is
+**The iOS app** has its own sign-in form for Apollo SFS accounts, and a sign-up form for new ones.
+Both offer Apple and Google, and a passkey instead of a password. The sign-in form asks for the email first. Signing in with them only opens accounts that exist; signing up with them still asks for a
+username and the payment, and needs the patch below. Face ID or Touch ID is
 required. Signing up costs a premium subscription ($1 a month or $10 a year, through PayPal), and the account is created only
 when PayPal confirms it. The Budj.It terms are agreed to before paying, and recorded when the new account first signs in. Before releasing the app:
 
 1. Apply [patches/apollo-sfs-paid-signup.patch](patches/apollo-sfs-paid-signup.patch) in the Apollo SFS repository
    (`git apply`), and follow "Releasing" in its `docs/paid_signup.md`. It also publishes the file that lets iOS use
    Face ID for `apollo-sfs.com`.
-2. Deploy Budj.It, then set `BUDJIT_REQUIRED_ROLE='premium'` and `BUDJIT_MFA_REQUIRED='true'` and deploy again. With the default
+2. Apply [patches/apollo-sfs-passkey-login.patch](patches/apollo-sfs-passkey-login.patch) on top of it. Release with
+   `./deploy.sh release --migrate` (migration 072), restart Keycloak with the new `KC_FEATURES`, and grant the `impersonation`
+   role as in its `keycloak/KC_setup.md` §1. Apollo must be able to send email: people who signed in with a password, and
+   accounts without one, confirm Face ID with an emailed code.
+   Then apply [patches/apollo-sfs-testing-checkout.patch](patches/apollo-sfs-testing-checkout.patch), with migration 073. It adds
+   paying by card and Apple Pay in the app, test payments, testing accounts and resetting a password with a code. It also
+   passes the PayPal plan IDs to Apollo's api, without which PayPal's button answers that sign-up is unavailable.
+   For Apple Pay, allow the merchant ID `merchant.com.apollosfs` for the app's identifier in Apple's developer portal. For test
+   payments set the `PAYPAL_SANDBOX_*` settings and `SIGNUP_SANDBOX_ENABLED=true` in Apollo's `.env`.
+3. Deploy Budj.It, then set `BUDJIT_REQUIRED_ROLE='premium'` and `BUDJIT_MFA_REQUIRED='true'` and deploy again. With the default
    role, `admin`, people who pay would still be refused.
 
 `BUDJIT_REQUIRED_ROLE` limits access to one realm role (`admin` by default); leave it empty to let

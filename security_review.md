@@ -399,7 +399,24 @@ no Bearer tokens (it uses the website's handoff and sessions, so SEC-04's limits
 password is not enough. Also done: Keychain on this device only, app lock, cover in the app switcher, nothing cached
 on disk, terms before linking, `X-Background` on polling.
 
-**Left:** apply the Apollo SFS patch, which also makes the handoff refuse banned and suspended accounts (until then it does
+**Added on 2026-12-31:** signing in and up with Apple or Google, in the system's browser with PKCE, through Apollo's public
+mobile client. Signing up this way disables the new Keycloak user until it is paid for, and refuses any user that could
+already be someone's account, because an unpaid sign-up deletes its user.
+
+**Added on 2027-01-01:** signing in and up with a passkey alone. The passkey needs Face ID, Touch ID or the passcode, so it counts
+as both steps. Adding Face ID is confirmed with something other than what the person signed in with; emailed codes are
+limited to one per account every 30 seconds and five tries. Someone who doesn't add Face ID within 10 minutes is signed out
+by the app. Accepted by the owner: the sign-in form tells whether an email has an account (sign-up already did), and
+Apollo's Keycloak client secret can now open a session for any user.
+
+**Also added on 2027-01-01:** paying inside the app. Card data is typed into frames served by PayPal, in a web view that
+cannot leave its page and keeps nothing; Apple Pay's token passes through Apollo unopened. PayPal's own page stays in the
+system's sheet. With `SIGNUP_SANDBOX_ENABLED`, anyone can open an account with a test payment: it gets access to Budj.It's sandbox
+but no premium, and the deploy refuses Plaid's production environment until that is off. Passwords can be reset with an emailed
+8-digit code (five tries, one code a minute, ten a day); the second factor is still asked for. Sandbox and production data are kept
+apart by row-level security, and only admins can switch, for their own session. Not tried against PayPal or on a device yet.
+
+**Left:** apply all three Apollo SFS patches, the first of which also makes the handoff refuse banned and suspended accounts (until then it does
 not, whatever Apollo's documentation says); set `BUDJIT_MFA_REQUIRED='true'`; try Face ID on a real device.
 
 ## Checked and sound

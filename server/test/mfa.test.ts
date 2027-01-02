@@ -47,8 +47,16 @@ test('the redeem reply is read with, without and with a broken mfa field', async
     const expected = { userId: ALICE, username: 'alice', roles: ['premium'] };
     for (const mfa of [undefined, null, 'broken', { enrolled: 1 }]) {
       body = { ...who, mfa };
-      assert.deepEqual(await handoff.redeem('c'), { ...expected, mfa: undefined });
+      assert.deepEqual(await handoff.redeem('c'), { ...expected, mfa: undefined, testing: undefined });
     }
+    for (const testing of [null, true, {}, { until: 'soon' }]) {
+      body = { ...who, testing };
+      assert.equal((await handoff.redeem('c')).testing, undefined);
+    }
+    body = { ...who, testing: { until: null } };
+    assert.deepEqual((await handoff.redeem('c')).testing, { until: null });
+    body = { ...who, testing: { until: '2027-02-01T00:00:00Z' } };
+    assert.deepEqual((await handoff.redeem('c')).testing, { until: new Date('2027-02-01T00:00:00Z') });
     body = { ...who, mfa: { enrolled: true, method: 'totp', verified_at: '2026-12-23T18:04:05Z' } };
     assert.deepEqual((await handoff.redeem('c')).mfa, { enrolled: true, method: 'totp', verifiedAt: new Date('2026-12-23T18:04:05Z') });
   } finally {

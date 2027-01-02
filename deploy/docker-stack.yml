@@ -20,6 +20,8 @@ services:
       PLAID_CLIENT_ID: ${BUDJIT_PLAID_CLIENT_ID}
       PLAID_SECRET_FILE: /run/secrets/plaid_secret
       PLAID_ENV: ${BUDJIT_PLAID_ENV}
+      # Of the other environment, for admins to switch to. Empty turns that off.
+      PLAID_OTHER_SECRET_FILE: /run/secrets/plaid_other_secret
       PLAID_LIVE_REFRESH: ${BUDJIT_PLAID_LIVE_REFRESH}
       # Sign-in through Apollo's login page (auth_handoff.md). The redeem call
       # stays on the overlay network; the secret is Apollo's HANDOFF_BUDJIT_SECRET.
@@ -38,6 +40,7 @@ services:
       - { source: token_encryption_key, target: token_encryption_key, uid: "1000", gid: "1000", mode: 0400 }
       - { source: token_encryption_old_keys, target: token_encryption_old_keys, uid: "1000", gid: "1000", mode: 0400 }
       - { source: plaid_secret, target: plaid_secret, uid: "1000", gid: "1000", mode: 0400 }
+      - { source: plaid_other_secret, target: plaid_other_secret, uid: "1000", gid: "1000", mode: 0400 }
       - { source: handoff_secret, target: handoff_secret, uid: "1000", gid: "1000", mode: 0400 }
     # Host mode, like the platform's services. Host nginx is the only way in: the
     # deploy installs firewall rules that close 8090 to other machines.
@@ -71,6 +74,7 @@ secrets:
   token_encryption_key: { external: true, name: "${BUDJIT_SECRET_TOKEN_ENCRYPTION_KEY}" }
   token_encryption_old_keys: { external: true, name: "${BUDJIT_SECRET_TOKEN_ENCRYPTION_OLD_KEYS}" }
   plaid_secret: { external: true, name: "${BUDJIT_SECRET_PLAID_SECRET}" }
+  plaid_other_secret: { external: true, name: "${BUDJIT_SECRET_PLAID_OTHER_SECRET}" }
   handoff_secret: { external: true, name: "${BUDJIT_SECRET_HANDOFF_SECRET}" }
 
 networks:

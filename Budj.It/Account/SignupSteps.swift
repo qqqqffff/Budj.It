@@ -10,6 +10,7 @@ import SwiftUI
 /// Where someone is in signing up. Circles of steps that can be opened are buttons.
 struct SignupStepBar: View {
     @Environment(SignInModel.self) private var flow
+    @Environment(AppModel.self) private var model
 
     private struct Item: Identifiable {
         let id: Int
@@ -42,6 +43,7 @@ struct SignupStepBar: View {
                 }
             }
             .frame(minHeight: 32) // the same with and without Cancel
+            if model.isSandbox { SandboxBadge().frame(maxWidth: .infinity, alignment: .leading) }
             HStack(alignment: .top, spacing: 0) {
                 ForEach(items) { item in
                     if item.id > 1 {
@@ -130,6 +132,19 @@ struct SignupAccountStep: View {
         @Bindable var flow = flow
         AccountCard(title: "Your account", subtitle: "It works for Apollo SFS and Budj.It.") {
             LockedNotice {
+                if let social = flow.social {
+                    ChosenAccountRow(title: "Signing up with \(social.provider.name)", email: social.email) {
+                        SocialLogo(provider: social.provider)
+                    } change: {
+                        await flow.forgetSocial()
+                    }
+                } else if let passkey = flow.passkeySignup {
+                    ChosenAccountRow(title: "Signing up with a passkey", email: passkey.email) {
+                        Image(systemName: "person.badge.key").accessibilityHidden(true)
+                    } change: {
+                        flow.forgetPasskeySignup()
+                    }
+                }
                 LabeledInput(label: "Username", problem: flow.error?.code == "username_taken" ? "That username is taken. Try another one." : flow.form.usernameProblem) {
                     TextField("", text: $flow.form.username)
                         .accessibilityLabel("Username")
@@ -137,42 +152,61 @@ struct SignupAccountStep: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focus, equals: .username)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .email }
+                        .submitLabel(hasForm ? .next : .continue)
+                        .onSubmit { if hasForm { focus = .email } else { next() } }
                 }
-                LabeledInput(label: "Email", problem: flow.error?.code == "email_taken" ? "Use another email, or sign in instead." : nil) {
-                    TextField("", text: $flow.form.email)
-                        .accessibilityLabel("Email")
-                        .textContentType(.username)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focus, equals: .email)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .password }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledInput(label: "Password") {
-                        PasswordField(label: "Password", text: $flow.form.password, contentType: .newPassword)
-                            .focused($focus, equals: .password)
+                if hasForm {
+                    LabeledInput(label: "Email", problem: flow.error?.code == "email_taken" ? "Use another email, or sign in instead." : nil) {
+                        TextField("", text: $flow.form.email)
+                            .accessibilityLabel("Email")
+                            .textContentType(.username)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focus, equals: .email)
                             .submitLabel(.next)
-                            .onSubmit { focus = .confirmation }
+                            .onSubmit { focus = .password }
                     }
-                    PasswordChecklist(password: flow.form.password)
-                }
-                LabeledInput(label: "Confirm password", problem: flow.form.confirmationProblem) {
-                    PasswordField(label: "Confirm password", text: $flow.form.passwordConfirmation, contentType: .newPassword)
-                        .focused($focus, equals: .confirmation)
-                        .submitLabel(.continue)
-                        .onSubmit(next)
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledInput(label: "Password") {
+                            PasswordField(label: "Password", text: $flow.form.password, contentType: .newPassword)
+                                .focused($focus, equals: .password)
+                                .submitLabel(.next)
+                                .onSubmit { focus = .confirmation }
+                        }
+                        PasswordChecklist(password: flow.form.password)
+                    }
+                    LabeledInput(label: "Confirm password", problem: flow.form.confirmationProblem) {
+                        PasswordField(label: "Confirm password", text: $flow.form.passwordConfirmation, contentType: .newPassword)
+                            .focused($focus, equals: .confirmation)
+                            .submitLabel(.continue)
+                            .onSubmit(next)
+                    }
                 }
                 Button(flow.isBusy ? "Checking…" : "Continue", action: next)
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(!flow.canOpen(.payment))
+                if hasForm {
+                    OrDivider()
+                    Button("Continue with a passkey", systemImage: "person.badge.key") {
+                        focus = nil
+                        Task { await flow.signUpWithPasskey() }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(flow.isBusy || isLocked || !flow.form.isPasskeyReady)
+                    Text("No password needed: \(AppLock.biometryName) signs you in. Enter your username and email first.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                    SocialButtons(verb: "Continue") { await flow.signUp(with: $0, in: $1) }
+                }
             }
         }
         .onChange(of: flow.form) { flow.formChanged() }
     }
+
+    /// Whether an email and password are still to be typed.
+    private var hasForm: Bool { flow.social == nil && flow.passkeySignup == nil }
+    private var isLocked: Bool { flow.signupLockedUntil.map { $0 > .now } ?? false }
 
     private func next() {
         guard flow.canOpen(.payment) else { return }
@@ -181,8 +215,34 @@ struct SignupAccountStep: View {
     }
 }
 
+/// What stands in for an email and password: Apple, Google or a passkey.
+private struct ChosenAccountRow<Icon: View>: View {
+    let title: String
+    let email: String
+    @ViewBuilder let icon: Icon
+    let change: () async -> Void
+    @Environment(SignInModel.self) private var flow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                icon
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fontWeight(.medium).foregroundStyle(Theme.textPrimary)
+                    Text(email).font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .background(Theme.page, in: .rect(cornerRadius: 10, style: .continuous))
+            .accessibilityElement(children: .combine)
+            Button("Sign up another way") { Task { await change() } }.linkStyle().disabled(flow.isBusy)
+        }
+    }
+}
+
 /// The rules, ticked off while typing.
-private struct PasswordChecklist: View {
+struct PasswordChecklist: View {
     let password: String
 
     var body: some View {
@@ -211,37 +271,31 @@ struct SignupPaymentStep: View {
     @Environment(\.webAuthenticationSession) private var browser
 
     var body: some View {
-        @Bindable var flow = flow
-        AccountCard(title: "Plan and payment", subtitle: "Your account is created when PayPal confirms the subscription.") {
+        AccountCard(title: "Plan and payment", subtitle: "Your account is created when the payment arrives.") {
             LockedNotice {
                 if flow.isAwaitingPayment {
+                    if flow.isTestCheckout == true { TestPaymentNotice() }
                     waiting
                 } else {
-                    PlanPicker(selection: $flow.plan)
-                    TermsAgreement()
-                    Button(flow.isBusy ? "Starting…" : "Continue to PayPal") { Task { await flow.pay(openPayPal) } }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .disabled(flow.isBusy || flow.plan == nil || !flow.hasAgreed)
-                    if let plan = flow.plan {
-                        Text("By continuing you agree to Apollo SFS’s [Terms of Service](https://apollo-sfs.com/terms) and [Privacy Policy](https://apollo-sfs.com/privacy), and to pay \(plan.price) through PayPal until you cancel.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
+                    CheckoutForm(isNewAccount: true) { await flow.pay(with: $0, openPayPal: openPayPal) }
                 }
             }
         }
+        .task { await flow.prepareCheckout() }
     }
 
     @ViewBuilder private var waiting: some View {
         if flow.isBusy {
             HStack(spacing: 8) {
                 ProgressView()
-                Text("Waiting for PayPal…")
+                Text("Waiting for the payment…")
             }
         } else {
-            Button("Open PayPal again") { Task { await flow.continuePayment(openPayPal) } }.buttonStyle(PrimaryButtonStyle())
-            Button("I’ve paid, check again") { Task { await flow.continuePayment(nil) } }.buttonStyle(SecondaryButtonStyle())
-            Button("Choose another plan") { Task { await flow.abandonPayment() } }.linkStyle()
+            Button("Continue with the payment") { Task { await flow.continuePayment(openPayPal) } }.buttonStyle(PrimaryButtonStyle())
+            if flow.paymentSource == .paypal {
+                Button("I’ve paid, check again") { Task { await flow.checkPayment() } }.buttonStyle(SecondaryButtonStyle())
+            }
+            Button("Choose another plan or way to pay") { Task { await flow.abandonPayment() } }.linkStyle()
         }
     }
 

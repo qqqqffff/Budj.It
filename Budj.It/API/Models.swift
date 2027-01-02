@@ -43,10 +43,25 @@ struct Viewer: Decodable {
     let isAdmin: Bool
     let isPremium: Bool
     /// Nil when the server has no Plaid set up.
-    let plaidEnv: PlaidEnvironment?
+    var plaidEnv: PlaidEnvironment?
+    /// What an admin can switch to. Empty or nil when there is no choice.
+    var environments: [PlaidEnvironment]?
+    /// Set for an account from the testing period that nobody has paid for.
+    var testing: Testing?
+
+    struct Testing: Decodable {
+        /// Nil while testing goes on.
+        let until: String?
+    }
 }
 
-enum PlaidEnvironment: String, Decodable { case sandbox, production }
+/// Each has its own banks, budgets and goals.
+enum PlaidEnvironment: String, Codable, Identifiable {
+    case sandbox, production
+
+    var id: Self { self }
+    var name: String { self == .sandbox ? "Sandbox" : "Production" }
+}
 
 /// What the server tells anyone, signed in or not.
 struct SignInOptions: Decodable {

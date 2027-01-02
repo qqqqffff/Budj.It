@@ -43,7 +43,7 @@ describe('security events for bank data', { skip }, () => {
     await h.call(ALICE, 'DELETE', '/me');
     await h.call(BOB, 'POST', '/visits');
     await h.admin.query("UPDATE visits SET last_visit_at = now() - interval '366 days'");
-    await dailyCleanup({ db: h.db, tokenKeys: h.config.tokenKeys, plaid: fake.plaid });
+    await dailyCleanup({ db: h.db, tokenKeys: h.config.tokenKeys, plaids: { sandbox: fake.plaid } });
 
     const { rows } = await h.admin.query(
       "SELECT event, user_id, connection_id, host(ip) AS ip FROM security_events WHERE event <> 'terms_accepted' ORDER BY id");

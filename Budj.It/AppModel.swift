@@ -9,7 +9,13 @@ import Observation
 /// Who is signed in, and the data more than one screen shows.
 @MainActor @Observable
 final class AppModel {
-    enum SignedOutReason: Equatable { case fresh, ended, byChoice, refused(String) }
+    enum SignedOutReason: Equatable {
+        case fresh, byChoice, refused(String)
+        /// Only Budj.It's session is over: Face ID can open a new one.
+        case ended
+        /// Apollo's refresh token is no longer good either.
+        case expired
+    }
 
     /// The Apollo SFS session behind Budj.It's.
     let apollo = ApolloSession()
@@ -25,6 +31,11 @@ final class AppModel {
     private(set) var connections: [BankConnection]?
     private(set) var connectionsError: APIError?
 
+    /// Counts switches, so that screens start over with them.
+    private(set) var environmentChanges = 0
+    /// Chosen by an admin until they sign out. Each new session has to be told.
+    @ObservationIgnored private var chosenEnvironment: PlaidEnvironment?
+
     @ObservationIgnored private var overviewLoadedAt = Date.distantPast
     @ObservationIgnored private var overviewDay = ""
     /// Changes whenever someone signs in or out, but not when a session is renewed.
@@ -37,8 +48,9 @@ final class AppModel {
 
     #if DEBUG
     /// For previews.
-    init(overview: Overview, plaidEnv: PlaidEnvironment? = .sandbox) {
+    init(overview: Overview, plaidEnv: PlaidEnvironment? = .sandbox, viewer: Viewer? = nil) {
         token = "preview"
+        self.viewer = viewer
         options = SignInOptions(plaidEnv: plaidEnv)
         self.overview = overview
         overviewLoadedAt = .distantFuture
@@ -73,6 +85,11 @@ final class AppModel {
 
     private func clear() {
         viewer = nil
+        chosenEnvironment = nil
+        showNothing()
+    }
+
+    private func showNothing() {
         overview = nil
         overviewError = nil
         connections = nil
@@ -99,7 +116,8 @@ final class AppModel {
             }
         } catch let error as APIError {
             guard started == generation else { throw CancellationError() }
-            if error.status == 401 || error.code?.hasPrefix("mfa_") == true {
+            // 402: testing or its grace period ended meanwhile. Signing in again leads to subscribing.
+            if error.status == 401 || error.status == 402 || error.code?.hasPrefix("mfa_") == true {
                 end(.ended)
                 throw CancellationError()
             }
@@ -112,7 +130,7 @@ final class AppModel {
     /// Gets a new Budj.It session, once for everyone who is waiting for it.
     private func renew() async throws {
         let started = generation
-        let task = renewal ?? Task { await Self.renewed(apollo) }
+        let task = renewal ?? Task { await Self.renewed(apollo, in: chosenEnvironment) }
         renewal = task
         let result = await task.value
         renewal = nil
@@ -122,7 +140,8 @@ final class AppModel {
             SessionToken.save(new)
             token = new
         case .over(let reason):
-            await apollo.forget()
+            // What is left of the Apollo session still saves typing, but never the Face ID check.
+            if reason != .ended { await apollo.forget() }
             guard started == generation else { throw CancellationError() }
             end(reason)
             throw CancellationError()
@@ -131,19 +150,29 @@ final class AppModel {
         }
     }
 
-    private static func renewed(_ apollo: ApolloSession) async -> Renewal {
+    /// A session in the environment an admin chose. One that can't be switched is no
+    /// use: it would show the other environment's data as if it were this one's.
+    private static func session(_ apollo: ApolloSession, in environment: PlaidEnvironment?) async throws -> String {
+        let token = try await Handoff.run(apollo)
+        await apollo.markOpened()
+        if let environment { try await APIClient(token: token).send("PUT", "auth/environment", body: ["environment": environment]) }
+        return token
+    }
+
+    private static func renewed(_ apollo: ApolloSession, in environment: PlaidEnvironment?) async -> Renewal {
         do {
             do {
-                return .renewed(try await Handoff.run(apollo))
+                return .renewed(try await session(apollo, in: environment))
             } catch Handoff.Refusal.mfa {
                 // The last Face ID check is more than 12 hours old.
                 try await apollo.confirmWithPasskey()
-                return .renewed(try await Handoff.run(apollo))
+                return .renewed(try await session(apollo, in: environment))
             }
         } catch let error as APIError {
             if let code = error.code, ["banned", "suspended"].contains(code) { return .over(.refused(error.message)) }
+            if error.code == ApolloSession.expiredCode { return .over(.expired) }
             // Anything Apollo refuses ends here; losing the connection doesn't.
-            return error.status == 401 || error.status == 403 ? .over(.ended) : .failed(error)
+            return [401, 403, 409].contains(error.status) ? .over(.ended) : .failed(error)
         } catch Handoff.Refusal.unavailable {
             return .failed(APIError(status: 503, message: "Sign-in is temporarily unavailable. Please try again in a few minutes."))
         } catch {
@@ -152,6 +181,26 @@ final class AppModel {
     }
 
     // MARK: Shared data
+
+    /// Asks the server now, for a checkout.
+    func fetchEnvironment() async throws -> PlaidEnvironment? {
+        let current: SignInOptions = try await APIClient(token: "").get("auth/options")
+        options = current
+        return current.plaidEnv
+    }
+
+    /// For admins. Switches this session only, and nothing is copied: each
+    /// environment has its own data.
+    func switchEnvironment(to environment: PlaidEnvironment) async throws {
+        _ = try await request { try await $0.send("PUT", "auth/environment", body: ["environment": environment]) }
+        chosenEnvironment = environment
+        // Whatever is still on its way belongs to the other environment.
+        generation += 1
+        environmentChanges += 1
+        showNothing()
+        viewer?.plaidEnv = environment
+        await loadOverview(force: true)
+    }
 
     /// For the sign-in page. Without an answer it simply shows no badge.
     func loadOptions() async {

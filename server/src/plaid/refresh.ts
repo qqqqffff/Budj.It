@@ -2,7 +2,7 @@ import type pg from 'pg';
 import type { Transaction } from 'plaid/legacy';
 import type { Config } from '../config.js';
 import { open } from '../crypto.js';
-import { withUser, type Db } from '../db.js';
+import { type Environment, withUser, type Db } from '../db.js';
 import { recordEvent } from '../events.js';
 import { addDays, isoDay } from '../money/dates.js';
 import { accessWithdrawn, describePlaidError, HISTORY_DAYS, plaidErrorCode, type Plaid } from './client.js';
@@ -12,6 +12,8 @@ export interface RefreshDeps {
   config: Config;
   db: Db;
   plaid: Plaid;
+  /** Where `plaid` connects to. Only connections of this environment are found. */
+  environment: Environment;
 }
 
 /** The bank needs the user to sign in again before anything can be fetched. */
@@ -48,7 +50,8 @@ export const oldestAllowed = (today: string) => addDays(today, -HISTORY_DAYS);
 const earliest = (...days: string[]) => days.reduce((a, b) => (a < b ? a : b));
 const latest = (a: string, b: string) => (a > b ? a : b);
 
-export interface Scope {
+/** How much to fetch. */
+export interface What {
   /** Someone pressed refresh: ask the bank for live data, not Plaid's last copy. */
   manual?: boolean;
   /** Limit balances, transactions, loan details and holdings to this account. */
@@ -56,9 +59,10 @@ export interface Scope {
 }
 
 /** Fetches a connection's data and stores it. The caller must hold the lease. */
-export async function refreshConnection(deps: RefreshDeps, userId: string, connectionId: string, scope: Scope = {}): Promise<void> {
-  const { config, db } = deps;
-  const known = await withUser(db, userId, async (c) => {
+export async function refreshConnection(deps: RefreshDeps, userId: string, connectionId: string, what: What = {}): Promise<void> {
+  const { config, db, environment } = deps;
+  const scope = { userId, environment };
+  const known = await withUser(db, scope, async (c) => {
     const { rows } = await c.query(
       'SELECT access_token_enc, history_checks_left, revoked_account_ids FROM connections WHERE id = $1', [connectionId]);
     const accounts = await c.query(
@@ -76,10 +80,10 @@ export async function refreshConnection(deps: RefreshDeps, userId: string, conne
 
   try {
     const accessToken = open(config.tokenKeys, 'bank-token', known.access_token_enc, tokenContext(connectionId));
-    const data = await fetchAll(deps, accessToken, known, scope);
-    await withUser(db, userId, (c) => store(c, userId, connectionId, data, scope.onlyPlaidId === undefined));
+    const data = await fetchAll(deps, accessToken, known, what);
+    await withUser(db, scope, (c) => store(c, userId, connectionId, data, what.onlyPlaidId === undefined));
   } catch (err) {
-    return failed(deps, userId, connectionId, err, scope.onlyPlaidId ? 'account' : 'all');
+    return failed(deps, userId, connectionId, err, what.onlyPlaidId ? 'account' : 'all');
   }
 }
 
@@ -91,17 +95,18 @@ export async function loadOlder(
   deps: RefreshDeps, userId: string,
   account: { connection_id: string; plaid_account_id: string; transactions_from: string },
 ): Promise<void> {
-  const { config, db, plaid } = deps;
+  const { config, db, plaid, environment } = deps;
+  const scope = { userId, environment };
   const { connection_id, plaid_account_id } = account;
   const end = addDays(account.transactions_from, -1);
   const start = latest(addDays(account.transactions_from, -LOAD_DAYS), oldestAllowed(utcToday()));
   try {
-    const { rows } = await withUser(db, userId, (c) =>
+    const { rows } = await withUser(db, scope, (c) =>
       c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connection_id]));
     if (!rows[0]) return; // removed meanwhile
     const accessToken = open(config.tokenKeys, 'bank-token', rows[0].access_token_enc, tokenContext(connection_id));
     const transactions = await fetchTransactions(plaid, accessToken, [plaid_account_id], start, end);
-    await withUser(db, userId, async (c) => {
+    await withUser(db, scope, async (c) => {
       const connection = await release(c, connection_id);
       if (!connection || connection.status === 'revoked' || !transactions) return;
       await storeWindow(c, userId, { start, end, ids: [plaid_account_id], transactions, complete: true });
@@ -127,7 +132,7 @@ async function failed(
   const code = plaidErrorCode(err);
   const reconnect = reconnectNeeded(code);
   console.error(`refresh of connection ${connectionId} failed: ${describePlaidError(err)}`);
-  await withUser(deps.db, userId, async (c) => {
+  await withUser(deps.db, { userId, environment: deps.environment }, async (c) => {
     await release(c, connectionId);
     if (accessWithdrawn(code)) {
       await markRevoked(c, userId, connectionId);
@@ -185,7 +190,7 @@ type Fetched = Awaited<ReturnType<typeof fetchAll>>;
 async function fetchAll(
   deps: RefreshDeps, access_token: string,
   known: { history_checks_left: number; revoked_account_ids: string[]; accounts: Map<string, KnownAccount> },
-  { manual, onlyPlaidId }: Scope,
+  { manual, onlyPlaidId }: What,
 ) {
   const { plaid, config } = deps;
   const live = manual && config.plaid?.liveRefresh;

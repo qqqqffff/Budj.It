@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CannotOpen, type Keyring, open, seal } from '../crypto.js';
-import { withUser, type Db } from '../db.js';
-import { accessWithdrawn, describePlaidError, plaidErrorCode, type Plaid } from './client.js';
+import { type Environment, everywhere, withUser, type Db } from '../db.js';
+import { accessWithdrawn, describePlaidError, plaidErrorCode, type Plaids } from './client.js';
 import { tokenContext } from './refresh.js';
 
 interface Row { id: string; user_id: string }
@@ -40,7 +40,7 @@ export async function resealTokens(db: Db, keys: Keyring, stop?: AbortSignal) {
   let resealed = 0;
   for await (const { id, user_id } of sealedOtherwise(db, keys)) {
     if (stop?.aborted) break;
-    await withUser(db, user_id, async (c) => {
+    await withUser(db, everywhere(user_id), async (c) => {
       const { rows: [row] } = await c.query('SELECT access_token_enc FROM connections WHERE id = $1', [id]);
       if (!row) return; // removed meanwhile
       const token = openToken(keys, row.access_token_enc, id);
@@ -66,15 +66,15 @@ export async function resealTokens(db: Db, keys: Keyring, stop?: AbortSignal) {
  * if this process dies before the new one is stored, that bank must be linked
  * again. Hence one at a time, and the write is repeated if the database fails.
  */
-export async function replaceTokens(db: Db, keys: Keyring, plaid: Plaid, before: Date, stop?: AbortSignal) {
+export async function replaceTokens(db: Db, keys: Keyring, plaids: Plaids, before: Date, stop?: AbortSignal) {
   const result = { replaced: 0, busy: [] as string[], unreadable: [] as string[], dead: [] as string[], failed: [] as string[] };
   for await (const { id, user_id } of inBatches(db, 'SELECT id, user_id FROM connections_with_token_before($1, $2, 100)', before)) {
     if (stop?.aborted) break;
-    const asOwner = (sql: string, args: unknown[] = []) => withUser(db, user_id, (c) => c.query(sql, [id, ...args]));
+    const asOwner = (sql: string, args: unknown[] = []) => withUser(db, everywhere(user_id), (c) => c.query(sql, [id, ...args]));
     // The lease keeps fetches away, which would otherwise find their token dead halfway.
     const { rows: [row] } = await asOwner(
       `UPDATE connections SET lease_until = now() + interval '10 minutes'
-        WHERE id = $1 AND (lease_until IS NULL OR lease_until < now()) RETURNING access_token_enc`);
+        WHERE id = $1 AND (lease_until IS NULL OR lease_until < now()) RETURNING access_token_enc, environment`);
     if (!row) {
       if ((await asOwner('SELECT 1 FROM connections WHERE id = $1')).rowCount) result.busy.push(id);
       continue;
@@ -83,6 +83,13 @@ export async function replaceTokens(db: Db, keys: Keyring, plaid: Plaid, before:
     const old = openToken(keys, row.access_token_enc, id);
     if (old === undefined) {
       result.unreadable.push(id);
+      await release();
+      continue;
+    }
+    const plaid = plaids[row.environment as Environment];
+    if (!plaid) {
+      console.error(`replacing the token of connection ${id} failed: Plaid's ${row.environment} environment is not configured`);
+      result.failed.push(id);
       await release();
       continue;
     }
@@ -131,7 +138,7 @@ async function insist<T>(write: () => Promise<T>): Promise<T> {
 export async function warnUnreadableTokens(db: Db, keys: Keyring): Promise<void> {
   const unreadable: string[] = [];
   for await (const { id, user_id } of sealedOtherwise(db, keys)) {
-    const { rows: [row] } = await withUser(db, user_id, (c) =>
+    const { rows: [row] } = await withUser(db, everywhere(user_id), (c) =>
       c.query('SELECT access_token_enc FROM connections WHERE id = $1', [id]));
     if (row && openToken(keys, row.access_token_enc, id) === undefined) unreadable.push(id);
   }

@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 import { MdCheckCircle, MdWarningAmber } from 'react-icons/md';
-import { api, ApiError, type Me } from '../api';
+import { api, ApiError, type Environment, type Me } from '../api';
 import { useTermsAcceptance } from '../components/Terms';
 import { Badge, Banner, ConfirmModal, ErrorNote, PageSkeleton, Section, Skeleton, Updated, usePageTitle } from '../components/ui';
 import { ACCOUNT_URL } from '../config/apps';
@@ -36,6 +36,7 @@ export function Profile() {
         </div>
       </Section>
       <Mfa mfa={me.mfa} />
+      {!blocked && me.plaid_env && me.environments.length > 0 && <Environments current={me.plaid_env} choices={me.environments} />}
       {!blocked && <Banks />}
       {!blocked && <TermsStatus />}
       {!blocked && <YourData />}
@@ -62,6 +63,38 @@ function Mfa({ mfa }: { mfa: Me['mfa'] }) {
           </>}
         {(mfa.state === 'ok' || mfa.state === 'off') && <a href={setup} className="link inline-block">Manage in Apollo SFS</a>}
         {mfa.state === 'setup_required' && <a href={setup} className="btn-primary">Set up in Apollo SFS</a>}
+      </div>
+    </Section>
+  );
+}
+
+const ENVIRONMENT_NAMES: Record<Environment, [string, string]> = {
+  sandbox: ['Sandbox', 'Plaid’s test banks. No real accounts.'],
+  production: ['Production', 'Real banks and real balances.'],
+};
+
+/** For administrators. Only this session changes, and nothing is copied. */
+function Environments({ current, choices }: { current: Environment; choices: Environment[] }) {
+  const change = useMutation({
+    mutationFn: (environment: Environment) => api('/auth/environment', { method: 'PUT', body: { environment } }),
+    // A full load, so that nothing of the other environment stays on screen.
+    onSuccess: () => window.location.reload(),
+  });
+  const pending = change.isPending || change.isSuccess;
+  return (
+    <Section title="Plaid environment" aside={<Badge>Admin</Badge>}>
+      <div className="space-y-4 p-5 text-sm text-gray-600">
+        <p>Switches this session only, until you sign in again. Each environment has its own banks, budgets and goals.</p>
+        {change.error ? <ErrorNote error={change.error} /> : null}
+        <fieldset disabled={pending} className="grid gap-2 sm:grid-cols-2">
+          <legend className="sr-only">Plaid environment</legend>
+          {choices.map((e) => (
+            <label key={e} className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${e === current ? 'border-blue-600 bg-blue-50' : 'border-gray-300'}`}>
+              <input type="radio" name="environment" className="mt-0.5" checked={e === (pending ? change.variables : current)} onChange={() => change.mutate(e)} />
+              <span><span className="block font-medium text-gray-900">{ENVIRONMENT_NAMES[e][0]}</span>{ENVIRONMENT_NAMES[e][1]}</span>
+            </label>
+          ))}
+        </fieldset>
       </div>
     </Section>
   );

@@ -27,6 +27,8 @@ struct PasskeyOptions: Decodable {
     }
 
     let publicKey: PublicKey
+    /// Names the challenge when nobody is signed in yet.
+    let token: String?
 }
 
 /// What the server gets back, in WebAuthn's own names. As a dictionary, because
@@ -46,6 +48,8 @@ struct PasskeyCredential: Encodable {
 
     let id: String
     let response: [String: String]
+    /// Whether another device answered, such as a phone that scanned a QR code.
+    var isFromAnotherDevice = false
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
@@ -85,7 +89,7 @@ final class Passkeys: NSObject, ASAuthorizationControllerDelegate, ASAuthorizati
             "authenticatorData": answer.rawAuthenticatorData.base64URL,
             "signature": answer.signature.base64URL,
             "userHandle": answer.userID.base64URL,
-        ])
+        ], isFromAnotherDevice: answer.attachment == .crossPlatform)
     }
 
     /// Makes a new passkey for the account.

@@ -26,7 +26,7 @@ export function overviewRoutes(db: Db): Router {
 
   router.get('/', async (req, res) => {
     const day = today(req);
-    const data = await withUser(db, req.userId, async (c) => {
+    const data = await withUser(db, req.scope, async (c) => {
       const accounts = (await c.query(
         `SELECT ${ACCOUNT_COLUMNS} FROM accounts a JOIN connections c ON c.id = a.connection_id
           WHERE NOT a.closed ORDER BY c.institution_name, a.name`,

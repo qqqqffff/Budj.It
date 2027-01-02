@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { SignedIn } from './auth.js';
+import type { SignedIn, TestingAccess } from './auth.js';
 import type { HandoffConfig } from './config.js';
 import { HttpError } from './errors.js';
 import { readMfa } from './mfa.js';
@@ -18,7 +18,15 @@ const reply = z.object({
   roles: z.array(z.string()),
   // Read apart from the rest: a bad value means "no proof", not a failed sign-in.
   mfa: z.unknown().optional(),
+  testing: z.unknown().optional(),
 });
+
+const testing = z.object({ until: z.iso.datetime({ offset: true }).nullable() });
+/** Undefined for anything that cannot be read, which gives no access. */
+function readTesting(value: unknown): TestingAccess | undefined {
+  const { success, data } = testing.safeParse(value);
+  return success ? { until: data.until ? new Date(data.until) : null } : undefined;
+}
 
 export function createHandoff(config: HandoffConfig): Handoff {
   return {
@@ -47,8 +55,8 @@ export function createHandoff(config: HandoffConfig): Handoff {
         console.error('apollo handoff redeem returned an unexpected body');
         throw new HttpError(503, 'sign-in is temporarily unavailable');
       }
-      const { user_id, username, roles, mfa } = body.data;
-      return { userId: user_id, username, roles, mfa: readMfa(mfa) };
+      const { user_id, username, roles, mfa, testing } = body.data;
+      return { userId: user_id, username, roles, mfa: readMfa(mfa), testing: readTesting(testing) };
     },
   };
 }

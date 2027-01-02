@@ -67,6 +67,9 @@ export function localDay(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
+/** Each has its own banks, budgets and goals. */
+export type Environment = 'sandbox' | 'production';
+
 /** The signed-in user. */
 export interface Me {
   username: string;
@@ -74,8 +77,12 @@ export interface Me {
   is_premium: boolean;
   /** Whether the server can link banks at all. */
   bank_linking: boolean;
-  /** Which Plaid environment the server talks to; null when bank linking is off. */
-  plaid_env: 'sandbox' | 'production' | null;
+  /** The Plaid environment of this session; null when bank linking is off. */
+  plaid_env: Environment | null;
+  /** What an admin can switch this session to. Empty when there is no choice. */
+  environments: Environment[];
+  /** Made while Budj.It was being tested, and without premium. `until` is when access ends, once that is known. */
+  testing: { until: string | null } | null;
   mfa: {
     /** Anything but `off` and `ok` means the server refuses every other request. */
     state: 'off' | 'setup_required' | 'sign_in_required' | 'ok';

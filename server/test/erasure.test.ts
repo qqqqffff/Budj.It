@@ -19,7 +19,7 @@ const USER_TABLES = ['transactions', 'balance_snapshots', 'liabilities', 'holdin
 describe('erasing', { skip }, () => {
   let h: Harness;
   let fake: ReturnType<typeof fakePlaid>;
-  const deps = () => ({ db: h.db, tokenKeys: h.config.tokenKeys, plaid: fake.plaid as typeof fake.plaid | undefined });
+  const deps = () => ({ db: h.db, tokenKeys: h.config.tokenKeys, plaids: { sandbox: fake.plaid } });
   const count = async (table: string, userId: string) =>
     (await h.admin.query(`SELECT 1 FROM ${table} WHERE user_id = $1`, [userId])).rowCount!;
   const names = async (sql: string) => (await h.admin.query(sql)).rows.map((r) => Object.values(r)[0]);
@@ -128,8 +128,11 @@ describe('erasing', { skip }, () => {
       await dailyCleanup(deps());
       assert.equal(await count('connections', ALICE), 1, 'kept until access has ended at Plaid');
       assert.equal(await count('goals', ALICE), 1);
-      await dailyCleanup({ ...deps(), plaid: undefined });
-      assert.equal(await count('connections', ALICE), 1, 'nor is the token thrown away while Plaid is off');
+      const moveTo = (environment: string) => h.admin.query('UPDATE connections SET environment = $2 WHERE user_id = $1', [ALICE, environment]);
+      await moveTo('production');
+      await dailyCleanup(deps());
+      assert.equal(await count('connections', ALICE), 1, 'nor is the token of a real bank thrown away while its environment is off');
+      await moveTo('sandbox');
 
       fake.state.failing.itemRemove = undefined;
       await dailyCleanup(deps());
@@ -454,13 +457,15 @@ describe('deploying over an existing database', { skip }, () => {
               (gen_random_uuid(), $1, 'l', 'Bank', '', 'login_required', 'ITEM_LOGIN_REQUIRED')`, [BOB]);
 
     await apply(files);
+    await old.query("SET app.environment = 'sandbox'"); // as the app does
     const known = async () => (await old.query(
       'SELECT plaid_account_id, transactions_from, transactions_through FROM accounts ORDER BY 1')).rows.map((r) => Object.values(r));
+    assert.deepEqual((await old.query('SELECT DISTINCT environment FROM transactions')).rows, [{ environment: 'sandbox' }]);
     const expected = [['empty', null, null], ['long', day(-365), day(-2)], ['short', day(-200), day(-2)]];
     assert.deepEqual(await known(), expected);
     assert.deepEqual((await old.query("SELECT plaid_item_id, status, revoked_at IS NOT NULL AS dated FROM connections WHERE status <> 'ok' ORDER BY 1")).rows,
       [{ plaid_item_id: 'l', status: 'login_required', dated: false }, { plaid_item_id: 'w', status: 'revoked', dated: true }]);
-    assert.equal((await old.query("SELECT * FROM claim_queued_connection('1 minute')")).rowCount, 0);
+    assert.equal((await old.query("SELECT * FROM claim_queued_connection('1 minute', 'sandbox')")).rowCount, 0);
     assert.equal((await old.query("SELECT 1 FROM pg_proc WHERE proname = 'claim_due_connection'")).rowCount, 0);
     assert.equal((await old.query("SELECT 1 FROM information_schema.columns WHERE column_name = 'sync_cursor'")).rowCount, 0);
 

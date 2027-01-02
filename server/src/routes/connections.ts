@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { type RequestHandler, Router } from 'express';
+import { type Request, type RequestHandler, Router } from 'express';
 import type { Products } from 'plaid/legacy';
 import { z } from 'zod';
+import type { Config } from '../config.js';
 import { type Keyring, open, seal } from '../crypto.js';
-import { withUser, type Db } from '../db.js';
+import { type Environment, type Scope, withUser, type Db } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
 import { recordEvent } from '../events.js';
 import { perUser } from '../limits.js';
 import { accessWithdrawn, COUNTRIES, describePlaidError, HISTORY_DAYS, LINK_KINDS, type LinkKind, plaidErrorCode, type Plaid } from '../plaid/client.js';
 import { answered, CONNECTION_COOLDOWN, REFRESHING, reserveRefresh } from '../plaid/manual.js';
-import { HISTORY_CHECKS, markRevoked, refreshConnection, tokenContext, type RefreshDeps } from '../plaid/refresh.js';
-import type { Worker } from '../plaid/worker.js';
+import { HISTORY_CHECKS, markRevoked, refreshConnection, tokenContext } from '../plaid/refresh.js';
+import type { Bank, Banks } from '../plaid/worker.js';
 import { termsAcceptedAt, termsRequired } from '../terms.js';
 import { id } from '../validation.js';
 
@@ -20,11 +21,11 @@ const linkRequest = z.union([
   z.strictObject({ connection_id: id, choose_accounts: z.boolean().default(false) }),
 ]);
 
-export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }) | undefined): Router {
+export function connectionRoutes(config: Config, db: Db, banks: Banks): Router {
   const router = Router();
 
   router.get('/', async (req, res) => {
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(
         `SELECT c.id, c.institution_name, c.status, c.notices, c.refreshed_at, c.created_at,
                 ${REFRESHING} AS refreshing, ${CONNECTION_COOLDOWN} AS cooldown_seconds,
@@ -38,16 +39,15 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
     res.json({ connections: rows });
   });
 
-  if (!deps) {
-    router.use(() => {
-      throw new HttpError(503, 'bank linking is not configured');
-    });
-    return router;
-  }
-  const { plaid, config, worker } = deps;
+  /** Everything below needs Plaid, in the environment of the request. */
+  router.use((req, _res, next) => {
+    if (!banks[req.scope.environment]) throw new HttpError(503, 'bank linking is not configured');
+    next();
+  });
+  const bankOf = (req: Request): Bank => banks[req.scope.environment]!;
 
-  async function tokenOf(userId: string, connectionId: string): Promise<string> {
-    const { rows } = await withUser(db, userId, (c) =>
+  async function tokenOf(scope: Scope, connectionId: string): Promise<string> {
+    const { rows } = await withUser(db, scope, (c) =>
       c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connectionId]));
     if (!rows[0]) throw notFound();
     return open(config.tokenKeys, 'bank-token', rows[0].access_token_enc, tokenContext(connectionId));
@@ -61,25 +61,27 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
    * both steps, so holding a token from elsewhere does not get around it.
    */
   const accepted: RequestHandler = async (req, _res, next) => {
-    if (!(await withUser(db, req.userId, termsAcceptedAt))) throw termsRequired();
+    if (!(await withUser(db, req.scope, termsAcceptedAt))) throw termsRequired();
     next();
   };
 
   router.post('/link-token', accepted, linkLimit, async (req, res) => {
     const body = linkRequest.parse(req.body);
+    const { plaid } = bankOf(req);
+    const settings = [config.plaid, config.otherPlaid].find((p) => p?.env === req.scope.environment);
     const common = {
       client_name: 'Budj.It',
       language: 'en',
       country_codes: COUNTRIES,
       user: { client_user_id: req.userId },
-      webhook: config.plaid?.webhookUrl,
-      redirect_uri: config.plaid?.redirectUri,
+      webhook: settings?.webhookUrl,
+      redirect_uri: settings?.redirectUri,
     };
     const request = 'kind' in body
       ? { ...common, ...LINK_KINDS[body.kind], transactions: body.kind === 'loan' ? undefined : { days_requested: HISTORY_DAYS } }
       : {
           ...common,
-          access_token: await tokenOf(req.userId, body.connection_id),
+          access_token: await tokenOf(req.scope, body.connection_id),
           update: body.choose_accounts ? { account_selection_enabled: true } : undefined,
         };
     const { data } = await plaidCall(() => plaid.linkTokenCreate(request), async (code) => {
@@ -87,7 +89,7 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
       // then offers to link the bank anew. That replaces only a revoked connection, and
       // this answer can be the first sign that it is one.
       if ('connection_id' in body && accessWithdrawn(code)) {
-        await withUser(db, req.userId, (c) => markRevoked(c, req.userId, body.connection_id));
+        await withUser(db, req.scope, (c) => markRevoked(c, req.userId, body.connection_id));
         throw new HttpError(424, 'this connection can’t be repaired; please link the bank again', 'relink_required');
       }
     });
@@ -96,13 +98,14 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
 
   router.post('/', accepted, linkLimit, async (req, res) => {
     const body = z.strictObject({ public_token: z.string().min(1).max(300) }).parse(req.body);
+    const { plaid, worker } = bankOf(req);
     const { data: exchanged } = await plaidCall(() => plaid.itemPublicTokenExchange({ public_token: body.public_token }));
     const connectionId = randomUUID();
     try {
       const { data } = await plaidCall(() => plaid.accountsGet({ access_token: exchanged.access_token }));
       const name = data.item.institution_name || 'Linked institution';
       // Linking the same accounts twice would double every balance and bill.
-      const { rows: twins } = await withUser(db, req.userId, (c) => c.query(
+      const { rows: twins } = await withUser(db, req.scope, (c) => c.query(
         `SELECT DISTINCT c.id, c.status FROM accounts a JOIN connections c ON c.id = a.connection_id
            JOIN jsonb_to_recordset($2::jsonb) AS n(name text, mask text, subtype text)
              ON n.name = a.name AND n.mask IS NOT DISTINCT FROM a.mask AND n.subtype IS NOT DISTINCT FROM a.subtype
@@ -113,8 +116,8 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
         throw new HttpError(409, `${name} is already linked. Use “Choose accounts” on it to add more.`);
       }
       // One whose permission was withdrawn is replaced: linking anew may be the only way back.
-      for (const t of twins) await removeConnection({ db, plaid, tokenKeys: config.tokenKeys }, req.userId, t.id, req.ip);
-      await withUser(db, req.userId, async (c) => {
+      for (const t of twins) await removeConnection({ db, plaid, tokenKeys: config.tokenKeys, environment: req.scope.environment }, req.userId, t.id, req.ip);
+      await withUser(db, req.scope, async (c) => {
         await c.query(
           `INSERT INTO connections (id, user_id, plaid_item_id, institution_id, institution_name, access_token_enc,
                                     accept_updates_until, fetch_at, history_checks_left)
@@ -139,7 +142,7 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
     const connectionId = id.parse(req.params.id);
     // Only the browser knows Link succeeded, so this can't be trusted to mean a
     // refresh is needed: a healthy connection still waits out the cooldown.
-    await withUser(db, req.userId, async (c) => {
+    await withUser(db, req.scope, async (c) => {
       const { rowCount } = await c.query(
         `UPDATE connections SET status = 'ok', error_code = NULL, revoked_at = NULL, revoked_account_ids = '{}',
                 accept_updates_until = now() + interval '1 day', history_checks_left = $2,
@@ -151,28 +154,29 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
       if (!rowCount) throw notFound();
       await recordEvent(c, { event: 'bank_reconnected', userId: req.userId, connectionId, ip: req.ip });
     });
-    worker.kick();
+    bankOf(req).worker.kick();
     res.status(204).end();
   });
 
   /** Fetches the whole institution now, live where the bank allows it. */
   router.post('/:id/refresh', async (req, res) => {
     const connectionId = id.parse(req.params.id);
-    await withUser(db, req.userId, (c) => reserveRefresh(c, res, connectionId));
-    await answered(refreshConnection(deps, req.userId, connectionId, { manual: true }));
+    await withUser(db, req.scope, (c) => reserveRefresh(c, res, connectionId));
+    await answered(refreshConnection(bankOf(req), req.userId, connectionId, { manual: true }));
     res.status(204).end();
   });
 
   router.delete('/:id', async (req, res) => {
     const connectionId = id.parse(req.params.id);
-    if (!(await removeConnection({ db, plaid, tokenKeys: config.tokenKeys }, req.userId, connectionId, req.ip))) throw notFound();
+    const from = { db, plaid: bankOf(req).plaid, tokenKeys: config.tokenKeys, environment: req.scope.environment };
+    if (!(await removeConnection(from, req.userId, connectionId, req.ip))) throw notFound();
     res.status(204).end();
   });
 
   /** Which data Plaid can fetch from a bank or servicer, before trying to link it. */
   router.get('/institutions', perUser(30, 60_000), async (req, res) => {
     const { q } = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query);
-    const { data } = await plaidCall(() => plaid.institutionsSearch({ query: q, country_codes: COUNTRIES, products: null }));
+    const { data } = await plaidCall(() => bankOf(req).plaid.institutionsSearch({ query: q, country_codes: COUNTRIES, products: null }));
     res.json({
       institutions: data.institutions.slice(0, 8).map((i) => {
         const has = (p: string) => i.products.includes(p as Products);
@@ -189,11 +193,12 @@ export function connectionRoutes(db: Db, deps: (RefreshDeps & { worker: Worker }
  * Returns false when there is no such connection.
  */
 export async function removeConnection(
-  { db, plaid, tokenKeys }: { db: Db; plaid: Plaid; tokenKeys: Keyring },
+  { db, plaid, tokenKeys, environment }: { db: Db; plaid: Plaid; tokenKeys: Keyring; environment: Environment },
   userId: string, connectionId: string, ip?: string,
 ): Promise<boolean> {
+  const scope = { userId, environment };
   for (;;) {
-    const { rows: [row] } = await withUser(db, userId, (c) =>
+    const { rows: [row] } = await withUser(db, scope, (c) =>
       c.query('SELECT access_token_enc FROM connections WHERE id = $1', [connectionId]));
     if (!row) return false;
     try {
@@ -205,7 +210,7 @@ export async function removeConnection(
         throw new HttpError(424, 'the connection could not be removed at Plaid; please try again');
       }
     }
-    const done = await withUser(db, userId, async (c) => {
+    const done = await withUser(db, scope, async (c) => {
       const { rowCount } = await c.query(
         'DELETE FROM connections WHERE id = $1 AND access_token_enc = $2', [connectionId, row.access_token_enc]);
       if (rowCount) await recordEvent(c, { event: 'bank_removed', userId, connectionId, ip });

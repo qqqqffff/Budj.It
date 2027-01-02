@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { Identity, SignedIn, TokenVerifier } from './auth.js';
 import type { Config } from './config.js';
 import { CannotOpen, open, randomToken, seal, sha256 } from './crypto.js';
-import { withUser, type Db } from './db.js';
+import { type Environment, withUser, type Db } from './db.js';
 import { describeError } from './errors.js';
 import { recordEvent } from './events.js';
 import { GrantRejected, type Keycloak, type Tokens } from './keycloak.js';
@@ -68,10 +68,11 @@ export class Sessions {
     await withUser(this.db, who.userId, async (c) => {
       await c.query(
         `INSERT INTO sessions (token_hash, user_id, username, roles, access_expires_at, expires_at,
-                               mfa_enrolled, mfa_method, mfa_verified_at)
-         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), now() + make_interval(secs => $5), $6, $7, $8)`,
+                               mfa_enrolled, mfa_method, mfa_verified_at, testing, testing_until)
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), now() + make_interval(secs => $5), $6, $7, $8, $9, $10)`,
         [sha256(token), who.userId, who.username, who.roles, seconds,
-         who.mfa?.enrolled ?? null, who.mfa?.method ?? null, who.mfa?.verifiedAt ?? null],
+         who.mfa?.enrolled ?? null, who.mfa?.method ?? null, who.mfa?.verifiedAt ?? null,
+         who.testing !== undefined, who.testing?.until ?? null],
       );
       await recordEvent(c, { event: 'signed_in', userId: who.userId, ip: req.ip });
     });
@@ -152,6 +153,15 @@ export class Sessions {
     }
   }
 
+  /** Switches this session, and no other, to an environment. False for a Bearer token, which has no session. */
+  async switchTo(req: Request, environment: Environment): Promise<boolean> {
+    const token = readCookie(req, cookieName(this.config));
+    if (!token || req.get('authorization')) return false;
+    const { rowCount } = await this.db.query(
+      'UPDATE sessions SET environment = $2 WHERE token_hash = $1 AND user_id = $3', [sha256(token), environment, req.userId]);
+    return rowCount === 1;
+  }
+
   /** Ends this browser's session. */
   async destroy(req: Request, res: Response): Promise<void> {
     const token = readCookie(req, cookieName(this.config));
@@ -206,4 +216,6 @@ const signedIn = (row: pg.QueryResultRow): SignedIn => ({
   roles: row.roles,
   mfa: row.mfa_enrolled === null ? undefined
     : { enrolled: row.mfa_enrolled, method: row.mfa_method, verifiedAt: row.mfa_verified_at },
+  testing: row.testing ? { until: row.testing_until } : undefined,
+  environment: row.environment ?? undefined,
 });

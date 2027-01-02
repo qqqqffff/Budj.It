@@ -35,7 +35,7 @@ export interface TermsDocument {
 }
 
 export const TERMS: TermsDocument = {
-  version: '2026-12-28',
+  version: '2027-01-01',
   title: 'Budj.It terms and conditions',
   operator: 'Apollo Software Services',
   intro:
@@ -116,6 +116,10 @@ export const TERMS: TermsDocument = {
         + 'is deleted, Budj.It ends its access to your banks and erases your data too, usually within a few minutes.',
         'Two things remain for a while. The security record is kept for one year, so that we can investigate misuse. Encrypted '
         + 'backups made before a deletion can still contain the deleted data; backups older than 30 days are deleted when a new one is made.',
+        'While Budj.It is being tested, it works with Plaid’s test banks, and accounts can be opened with a test payment. What you '
+        + 'enter during the test stays there and does not appear in the real Budj.It. Once testing ends, a testing account can use '
+        + 'Budj.It for 7 days without a subscription. If it was opened for testing and you do not subscribe in the 90 days after that, '
+        + 'we delete the account and its data. We email you when testing ends. Accounts that existed before, or that hold storage, are not deleted.',
       ],
     },
     {

@@ -4,7 +4,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import { api } from '../api';
 import { BudjitIcon } from '../components/BudjitIcon';
 import { Banner, ErrorNote, Skeleton, usePageTitle } from '../components/ui';
-import { APOLLO_URL } from '../config/apps';
+import { APOLLO_URL, PREMIUM_URL } from '../config/apps';
 import { leave, startUrl } from '../signin';
 
 export interface LoginSearch {
@@ -17,7 +17,7 @@ export interface LoginSearch {
 
 const ERRORS: Record<string, string> = {
   access: 'Your account does not have access to Budj.It yet.',
-  premium: 'Budj.It needs an Apollo SFS premium subscription.',
+  premium: 'Budj.It needs an Apollo SFS premium subscription. If your account was made while Budj.It was being tested, its grace period is over.',
   unavailable: 'Sign-in is temporarily unavailable. Please try again in a few minutes.',
   mfa: 'Apollo SFS didn’t confirm your second step. Sign in again and use your authenticator app or passkey when asked.',
   cookies: 'Your browser didn’t keep Budj.It’s sign-in. Allow cookies for this site and try again.',
@@ -47,7 +47,7 @@ export function Login() {
     <Frame title={erased ? 'Your Budj.It data is deleted' : signed_out ? 'You’re signed out' : 'Sign in to Budj.It'}
       note={erased ? 'Your Apollo SFS account is unchanged. A security record stays for one year.' : 'Budj.It uses your Apollo SFS account.'}>
       <div className="mb-4 empty:hidden">
-        {error ? <Banner tone="danger">{ERRORS[error] ?? 'That sign-in didn’t finish. Please try again.'}</Banner>
+        {error ? <Banner tone="danger">{ERRORS[error] ?? 'That sign-in didn’t finish. Please try again.'}{error === 'premium' && <> <a className="font-medium underline" href={PREMIUM_URL}>Subscribe in Apollo SFS</a></>}</Banner>
           : erased === 'plaid_open' ? <Banner>Budj.It could not end its access at Plaid. Please end it yourself at <a className="font-medium underline" href="https://my.plaid.com">my.plaid.com</a>.</Banner>
           : erased ? <Banner tone="success">You’re signed out, and Budj.It no longer has access to your banks.</Banner>
           : signed_out && apollo ? <Banner tone="info">You’re still signed in to Apollo SFS. <a className="font-medium underline" href={APOLLO_URL}>Sign out there</a> to end that session too.</Banner>

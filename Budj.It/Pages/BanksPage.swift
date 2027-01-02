@@ -24,6 +24,7 @@ struct BanksPage: View {
     var body: some View {
         NavigationStack {
             Page {
+                EnvironmentBadge()
                 if let linkError { ErrorNote(error: linkError) }
                 if let removeError { ErrorNote(error: removeError) }
                 CardSection(title: "Add a connection") {

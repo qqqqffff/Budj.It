@@ -47,6 +47,9 @@ final class AppLock {
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) // fills in the type
         return context.biometryType == .touchID ? "Touch ID" : "Face ID"
     }()
+
+    /// Its SF Symbol.
+    static var biometryIcon: String { biometryName == "Touch ID" ? "touchid" : "faceid" }
 }
 
 struct LockScreen: View {

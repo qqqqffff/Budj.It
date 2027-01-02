@@ -128,12 +128,12 @@ export function fakePlaid() {
   };
 
   /** Sends a webhook signed as Plaid does, and returns the status. */
-  async function webhook(h: Harness, body: object, how: { iat?: number; signed?: string; jwt?: string } = {}): Promise<number> {
+  async function webhook(h: Harness, body: object, how: { iat?: number; signed?: string; jwt?: string; environment?: string } = {}): Promise<number> {
     state.webhookKey ??= { ...(await exportJWK(signing.publicKey)), alg: 'ES256', kid: 'k1', expired_at: null };
     const text = JSON.stringify(body);
     const jwt = how.jwt ?? await new SignJWT({ request_body_sha256: sha256(how.signed ?? text).toString('hex') })
       .setProtectedHeader({ alg: 'ES256', kid: 'k1' }).setIssuedAt(how.iat).sign(signing.privateKey);
-    const res = await fetch(`${h.url}/webhooks/plaid`, {
+    const res = await fetch(`${h.url}/webhooks/plaid${how.environment ? `?environment=${how.environment}` : ''}`, {
       method: 'POST', body: text, headers: { 'plaid-verification': jwt, 'content-type': 'application/json' },
     });
     return res.status;

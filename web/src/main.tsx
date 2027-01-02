@@ -4,6 +4,7 @@ import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, ApiError, type Me } from './api';
 import { Navbar } from './components/Navbar';
+import { SandboxNotice, TestingNotice } from './components/TestingNotice';
 import { ErrorNote, PageSkeleton } from './components/ui';
 import './index.css';
 import { useMe } from './me';
@@ -74,6 +75,8 @@ function Shell() {
       {mfa !== 'setup_required' && <BankUpdates />}
       <main className={main}>
         {/* The server refuses everything else until then, so no other page is even started. */}
+        {me.data.testing ? <TestingNotice until={me.data.testing.until} />
+          : !me.data.is_premium && me.data.plaid_env === 'sandbox' && <SandboxNotice />}
         {mfa === 'setup_required' ? <Profile /> : <Outlet />}
         {mfa === 'setup_required' && !onProfile && <Navigate to="/profile" hash="mfa" replace />}
       </main>

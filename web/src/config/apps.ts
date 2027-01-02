@@ -21,3 +21,6 @@ export const APPS: App[] = [
 
 /** Account settings live only in Apollo SFS (§6.3). */
 export const ACCOUNT_URL = `${APOLLO_URL}/client/profile`;
+
+/** Where premium is bought. */
+export const PREMIUM_URL = `${APOLLO_URL}/premium`;

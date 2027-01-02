@@ -190,9 +190,31 @@ _budjit_env() {
   fi
   # Plaid issues one secret per environment. In sandbox use BUDJIT_PLAID_SANDBOX_SECRET
   # when it is set, so the production secret can stay in BUDJIT_PLAID_SECRET.
-  if [[ "$BUDJIT_PLAID_ENV" == sandbox && -n "${BUDJIT_PLAID_SANDBOX_SECRET:-}" ]]; then
+  # With both, admins can switch their own session to the other environment.
+  BUDJIT_PLAID_OTHER_SECRET=""
+  if [[ -n "${BUDJIT_PLAID_SANDBOX_SECRET:-}" ]]; then
     redact_add "$BUDJIT_PLAID_SANDBOX_SECRET"
-    BUDJIT_PLAID_SECRET="$BUDJIT_PLAID_SANDBOX_SECRET"
+    if [[ "$BUDJIT_PLAID_ENV" == production ]]; then
+      BUDJIT_PLAID_OTHER_SECRET="$BUDJIT_PLAID_SANDBOX_SECRET"
+    else
+      if [[ -n "$BUDJIT_PLAID_SECRET" && "$BUDJIT_PLAID_SECRET" != "$BUDJIT_PLAID_SANDBOX_SECRET" ]]; then
+        # The terms promise no real bank data while the disk is not encrypted.
+        if [[ "$(_budjit_disk_report)" == *"|none"* ]]; then
+          log_warn "Admins cannot switch to Plaid's production environment: the disk that would hold real bank data is not encrypted."
+        else
+          BUDJIT_PLAID_OTHER_SECRET="$BUDJIT_PLAID_SECRET"
+        fi
+      fi
+      BUDJIT_PLAID_SECRET="$BUDJIT_PLAID_SANDBOX_SECRET"
+    fi
+  fi
+  # Apollo decides whether an account can be opened with a test payment.
+  if [[ "$BUDJIT_PLAID_ENV" == production && "${SIGNUP_SANDBOX_ENABLED:-false}" == true ]]; then
+    STEP_FAIL_REASON="SIGNUP_SANDBOX_ENABLED is true in Apollo's .env, so anyone could open an account with a test payment. Set it to false and redeploy Apollo's api first: that also starts the 7 days that testing accounts get"
+    if is_test; then log_warn "$STEP_FAIL_REASON"; STEP_FAIL_REASON=""; else return 1; fi
+  fi
+  if [[ "$BUDJIT_PLAID_ENV" == sandbox && "${SIGNUP_SANDBOX_ENABLED:-false}" != true ]]; then
+    log_info "The app cannot open accounts while Budj.It uses the sandbox, unless SIGNUP_SANDBOX_ENABLED=true in Apollo's .env."
   fi
   # Everything generated above is saved by now, so stopping here loses nothing.
   _budjit_backup_key || return 1
@@ -504,7 +526,7 @@ _budjit_open_port() {
 _budjit_secrets() {
   local password; password="$(printf '%s' "$BUDJIT_DB_PASSWORD" | python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')" || return 1
   redact_add "$password"
-  # An empty secret is refused by Docker: the app reads a lone newline as "no old keys".
+  # An empty secret is refused by Docker: the app reads a lone newline as "not set".
   local -A values=(
     [database_url]="postgres://budjit_api:$password@db-app:5432/budjit"
     [keycloak_client_secret]="$BUDJIT_KEYCLOAK_SECRET"
@@ -512,6 +534,7 @@ _budjit_secrets() {
     [token_encryption_old_keys]="${BUDJIT_TOKEN_OLD_KEYS:-$'\n'}"
     # Without a client ID the app ignores this one.
     [plaid_secret]="${BUDJIT_PLAID_SECRET:-none}"
+    [plaid_other_secret]="${BUDJIT_PLAID_OTHER_SECRET:-$'\n'}"
     [handoff_secret]="${HANDOFF_BUDJIT_SECRET:-none}"
   )
   local existing key name

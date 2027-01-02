@@ -9,9 +9,8 @@ import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { errorHandler, notFound } from './errors.js';
 import type { Keycloak } from './keycloak.js';
-import type { Plaid } from './plaid/client.js';
 import { webhookHandler } from './plaid/webhook.js';
-import type { Worker } from './plaid/worker.js';
+import type { Banks } from './plaid/worker.js';
 import { accountRoutes } from './routes/accounts.js';
 import { authRoutes } from './routes/auth.js';
 import { budgetRoutes } from './routes/budgets.js';
@@ -30,11 +29,11 @@ export interface AppDeps {
   keycloak: Keycloak;
   /** Sign-in through Apollo's login page; undefined when config.handoff is. */
   handoff?: Handoff;
-  /** Undefined when Plaid is not configured. */
-  bank?: { plaid: Plaid; worker: Worker };
+  /** Bank linking, for each environment that Plaid is configured for. */
+  banks: Banks;
 }
 
-export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps): Express {
+export function createApp({ config, db, keys, keycloak, handoff, banks }: AppDeps): Express {
   const app = express();
   app.set('trust proxy', 1); // one hop: host nginx
   // Plaid Link would use the camera only for identity checks, which Budj.It does not have.
@@ -51,7 +50,7 @@ export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps
         scriptSrc: ["'self'", 'https://cdn.plaid.com'],
         styleSrc: ["'self'", "'unsafe-inline'"],
         frameSrc: ['https://cdn.plaid.com'],
-        connectSrc: ["'self'", `https://${config.plaid?.env ?? 'production'}.plaid.com`],
+        connectSrc: ["'self'", ...[config.plaid, config.otherPlaid].flatMap((p) => (p ? [`https://${p.env}.plaid.com`] : []))],
         imgSrc: ["'self'", 'data:'],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
@@ -80,9 +79,9 @@ export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps
   });
 
   // Plaid has no session, and the signature covers the raw body.
-  if (bank) {
+  if (Object.keys(banks).length) {
     const limit = rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: false, legacyHeaders: false });
-    api.post('/webhooks/plaid', limit, express.raw({ type: () => true, limit: '64kb' }), webhookHandler(db, bank.plaid, bank.worker));
+    api.post('/webhooks/plaid', limit, express.raw({ type: () => true, limit: '64kb' }), webhookHandler(db, banks));
   }
 
   api.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
@@ -91,18 +90,18 @@ export function createApp({ config, db, keys, keycloak, handoff, bank }: AppDeps
     next();
   });
   api.use(express.json({ limit: '32kb' }));
-  api.use('/auth', authRoutes({ config, db, keycloak, sessions, verify, handoff, signedIn: requireAuth(auth, 'reported') }));
+  api.use('/auth', authRoutes({ config, db, keycloak, sessions, verify, handoff, authed, signedIn: requireAuth(auth, 'reported') }));
   api.use('/terms', termsRoutes(db, authed));
 
-  const refresh = bank && { config, db, ...bank };
+  const plaids = Object.fromEntries(Object.values(banks).map((b) => [b.environment, b.plaid]));
   api.use(authed);
-  api.use('/visits', visitRoutes(db, bank?.worker));
+  api.use('/visits', visitRoutes(db, banks));
   api.use('/overview', overviewRoutes(db));
-  api.use('/accounts', accountRoutes(db, refresh));
-  api.use('/connections', connectionRoutes(db, refresh));
+  api.use('/accounts', accountRoutes(db, banks));
+  api.use('/connections', connectionRoutes(config, db, banks));
   api.use('/budgets', budgetRoutes(db));
   api.use('/goals', goalRoutes(db));
-  api.use('/me', meRoutes(db, config.tokenKeys, bank?.plaid, sessions));
+  api.use('/me', meRoutes(db, config.tokenKeys, plaids, sessions));
   api.use(() => {
     throw notFound();
   });

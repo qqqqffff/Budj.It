@@ -42,7 +42,7 @@ export function budgetRoutes(db: Db): Router {
 
   router.get('/', async (req, res) => {
     const q = filter.parse(req.query);
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(
         `SELECT ${COLUMNS} FROM budgets
           WHERE ($1::int IS NULL OR month = $1) AND ($2::int IS NULL OR year = $2)
@@ -55,7 +55,7 @@ export function budgetRoutes(db: Db): Router {
 
   router.post('/', async (req, res) => {
     const b = create.parse(req.body);
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(
         `INSERT INTO budgets (user_id, category, month, year, limit_cents, spent_cents, color, currency)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
@@ -67,7 +67,7 @@ export function budgetRoutes(db: Db): Router {
 
   router.get('/:id', async (req, res) => {
     const budgetId = id.parse(req.params.id);
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(`SELECT ${COLUMNS} FROM budgets WHERE id = $1`, [budgetId]),
     );
     if (!rows[0]) throw notFound();
@@ -77,7 +77,7 @@ export function budgetRoutes(db: Db): Router {
   router.patch('/:id', async (req, res) => {
     const budgetId = id.parse(req.params.id);
     const set = setClause(update.parse(req.body), 2);
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(`UPDATE budgets SET ${set.sql} WHERE id = $1 RETURNING ${COLUMNS}`, [
         budgetId,
         ...set.values,
@@ -89,7 +89,7 @@ export function budgetRoutes(db: Db): Router {
 
   router.delete('/:id', async (req, res) => {
     const budgetId = id.parse(req.params.id);
-    const { rowCount } = await withUser(db, req.userId, (c) =>
+    const { rowCount } = await withUser(db, req.scope, (c) =>
       c.query('DELETE FROM budgets WHERE id = $1', [budgetId]),
     );
     if (!rowCount) throw notFound();

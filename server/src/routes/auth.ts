@@ -3,10 +3,10 @@ import { type Request, type RequestHandler, type Response, Router } from 'expres
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { type Handoff, HandoffRejected } from '../apollo.js';
-import { assertAllowed, assertSameOrigin, type Identity, type SignedIn, type TokenVerifier } from '../auth.js';
+import { assertAllowed, assertSameOrigin, type Identity, isAdmin, type SignedIn, type TokenVerifier } from '../auth.js';
 import type { Config } from '../config.js';
 import { open, randomToken, seal, sha256 } from '../crypto.js';
-import type { Db } from '../db.js';
+import { type Db, ENVIRONMENTS } from '../db.js';
 import { describeError, HttpError } from '../errors.js';
 import { recordEvent } from '../events.js';
 import { GrantRejected, type Keycloak, type Tokens } from '../keycloak.js';
@@ -43,10 +43,12 @@ export interface AuthRouteDeps {
   verify: TokenVerifier;
   /** requireAuth that lets a missing second factor through: only for /me and signing out. */
   signedIn: RequestHandler;
+  /** requireAuth in full. */
+  authed: RequestHandler;
   handoff?: Handoff;
 }
 
-export function authRoutes({ config, db, keycloak, sessions, verify, signedIn, handoff }: AuthRouteDeps): Router {
+export function authRoutes({ config, db, keycloak, sessions, verify, signedIn, authed, handoff }: AuthRouteDeps): Router {
   const router = Router();
   const attempts = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false });
   const handoffs = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -190,18 +192,38 @@ export function authRoutes({ config, db, keycloak, sessions, verify, signedIn, h
     res.status(204).end();
   });
 
+  /**
+   * Lets an admin look at the other environment, in this session only. Nothing is
+   * moved or copied: each environment has its own banks, budgets and goals.
+   */
+  router.put('/environment', authed, async (req, res) => {
+    const { environment } = z.strictObject({ environment: z.enum(ENVIRONMENTS) }).parse(req.body);
+    if (!isAdmin(req.identity)) throw new HttpError(403, 'only administrators can switch environments');
+    if (environment !== config.environment && environment !== config.otherPlaid?.env) {
+      throw new HttpError(409, `Plaid’s ${environment} environment is not configured`);
+    }
+    if (!(await sessions.switchTo(req, environment))) throw new HttpError(400, 'there is no session to switch');
+    await recordEvent(db, { event: 'environment_switched', userId: req.userId, ip: req.ip });
+    res.json({ plaid_env: environment });
+  });
+
   // Where Apollo's setup page comes back to: a new sign-in, which reports the new factor.
   const setup = config.handoff?.mfaSetupUrl ? new URL(config.handoff.mfaSetupUrl) : null;
   setup?.searchParams.set('return', `${config.publicUrl}/api/v1/auth/start?next=/`);
 
   router.get('/me', signedIn, (req, res) => {
     const roles = req.identity.roles;
+    const { testing } = req.identity;
     res.json({
       username: req.identity.username,
       is_admin: roles.includes('admin'),
       is_premium: roles.includes('premium') || roles.includes('admin'),
       bank_linking: config.plaid !== undefined,
-      plaid_env: config.plaid?.env ?? null,
+      plaid_env: config.plaid ? req.scope.environment : null,
+      // Only when there is a choice: admins, with both of Plaid's environments set up.
+      environments: isAdmin(req.identity) && config.otherPlaid ? ENVIRONMENTS : [],
+      // Opened while Budj.It was being tested, and not subscribed since.
+      testing: testing && !roles.includes('premium') && !isAdmin(req.identity) ? { until: testing.until } : null,
       mfa: { state: req.mfaState, setup_url: setup?.toString() ?? null },
     });
   });

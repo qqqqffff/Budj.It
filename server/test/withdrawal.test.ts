@@ -60,7 +60,7 @@ describe('permission withdrawn', { skip }, () => {
   });
   const events = async (event: string) =>
     (await h.admin.query('SELECT connection_id FROM security_events WHERE event = $1', [event])).rows.map((r) => r.connection_id);
-  const cleanup = () => dailyCleanup({ db: h.db, tokenKeys: h.config.tokenKeys, plaid: fake.plaid });
+  const cleanup = () => dailyCleanup({ db: h.db, tokenKeys: h.config.tokenKeys, plaids: { sandbox: fake.plaid } });
 
   before(async () => {
     fake = fakePlaid();

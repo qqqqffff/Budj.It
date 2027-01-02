@@ -25,6 +25,7 @@ struct AccountsPage: View {
     var body: some View {
         NavigationStack {
             Page {
+                EnvironmentBadge()
                 if let overview = model.overview {
                     let banks = banks(overview)
                     if banks.isEmpty {

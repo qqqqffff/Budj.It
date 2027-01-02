@@ -3,7 +3,7 @@ import type pg from 'pg';
 /** Everything that is recorded. Add a name here before recording something new. */
 export type SecurityEventName =
   | 'signed_in' | 'sign_in_refused' | 'signed_out' | 'access_refused' | 'sessions_revoked'
-  | 'terms_accepted'
+  | 'terms_accepted' | 'environment_switched'
   | 'bank_linked' | 'bank_reconnected' | 'bank_removed' | 'bank_permission_revoked'
   | 'data_exported' | 'data_erased' | 'account_deleted' | 'inactive_erased';
 

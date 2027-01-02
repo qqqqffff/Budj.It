@@ -24,17 +24,33 @@ export async function assertRlsEnforced(pool: Db): Promise<void> {
   }
 }
 
-/** Runs fn in a transaction whose row-level security is scoped to userId. */
+/** Plaid's environments. Data of one is never shown in the other (009_environments.sql). */
+export const ENVIRONMENTS = ['sandbox', 'production'] as const;
+export type Environment = (typeof ENVIRONMENTS)[number];
+
+/** Whose data, and from which environment. '*' is both: only for erasing, exporting and key rotation. */
+export interface Scope {
+  userId: string;
+  environment: Environment | '*';
+}
+export const everywhere = (userId: string): Scope => ({ userId, environment: '*' });
+
+/**
+ * Runs fn in a transaction whose row-level security is scoped to one user. With
+ * only a user ID, tables of account data look empty and refuse new rows.
+ */
 export async function withUser<T>(
   pool: Db,
-  userId: string,
+  who: string | Scope,
   fn: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
   let broken = false;
   try {
     await client.query('BEGIN');
-    await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId]);
+    const { userId, environment } = typeof who === 'string' ? { userId: who, environment: '' } : who;
+    await client.query(
+      "SELECT set_config('app.current_user_id', $1, true), set_config('app.environment', $2, true)", [userId, environment]);
     const result = await fn(client);
     await client.query('COMMIT');
     return result;

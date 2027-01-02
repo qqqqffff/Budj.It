@@ -43,7 +43,9 @@ and social sign-in exist only for local development, when `APOLLO_*` / `HANDOFF_
 
 **The iOS app** has its own sign-in and sign-up forms, which talk to Apollo SFS's API directly
 ([Budj.It/Account/](Budj.It/Account/)). It then takes the same handoff as a browser
-([Handoff.swift](Budj.It/API/Handoff.swift)), so the server has no second way in. Never store the password. Face ID or
+([Handoff.swift](Budj.It/API/Handoff.swift)), so the server has no second way in. Apple and Google
+sign-in use Apollo's public mobile Keycloak client with PKCE ([SocialSignIn.swift](Budj.It/Account/SocialSignIn.swift)), as
+Apollo's own app does; those tokens are renewed at Keycloak, not by Apollo's API. Never store the password. What confirms adding Face ID is Apollo's decision (`confirm_with`); don't work it out in the app. Face ID or
 Touch ID (an Apollo passkey) is required of everyone, and so is unlocking the app.
 
 ## Boundaries with Apollo SFS
@@ -52,8 +54,13 @@ Touch ID (an Apollo passkey) is required of everyone, and so is unlocking the ap
   logically separate; integration goes through Budj.It's deploy scripts
   (`deploy/apollo-subapp.sh`), which read what they need (such as `HANDOFF_BUDJIT_SECRET`) from
   Apollo's `.env`.
-- One exception, agreed by the owner on 2026-12-30: sign-up that pays first, for the iOS app. It is delivered as
+- One exception, agreed by the owner on 2026-12-30: sign-up that pays first, for the iOS app (since 2026-12-31 also
+  with Apple or Google). It is delivered as
   [patches/apollo-sfs-paid-signup.patch](patches/apollo-sfs-paid-signup.patch), to be applied in the Apollo SFS repository.
+  A second one, agreed on 2027-01-01: signing in and up with a passkey alone, and emailed codes for accounts with a password.
+  It is [patches/apollo-sfs-passkey-login.patch](patches/apollo-sfs-passkey-login.patch), on top of the first.
+  A third, asked for on 2027-01-01: card and Apple Pay in the app, test payments and testing accounts, and password reset by code.
+  It is [patches/apollo-sfs-testing-checkout.patch](patches/apollo-sfs-testing-checkout.patch), on top of the second.
 - Budj.It's stack shares Apollo's overlay network: address Apollo's services by their
   fully-qualified names (`apollo-sfs_api`), and never name a Budj.It service `api` or `frontend`.
 
@@ -68,6 +75,14 @@ Touch ID (an Apollo passkey) is required of everyone, and so is unlocking the ap
 - Banks are fetched only after a visit (`POST /visits`) or when the user asks. Never add a scheduled fetch.
 - Requests the website makes by itself, such as polling, send `X-Background: 1`, so that they do not keep an idle
   session alive.
+- Account data belongs to one of Plaid's environments. Use `withUser(db, req.scope, …)` for it; with only a user ID those tables
+  look empty. `everywhere(userId)` sees both, and is only for erasing, exporting and key rotation. A new table of account data
+  needs the `environment` column and the restrictive policy of `009_environments.sql`.
+- While Plaid is in sandbox, the app pays through PayPal's sandbox and says so on every step. It must never open a real payment in
+  a checkout that says it is a test, or the reverse (`CheckoutOrder.check`). A test payment never gives premium.
+- After Budj.It's session ends the app offers Face ID alone (`SignInModel.resume`) while Apollo's refresh token is good. That is always
+  a passkey check by Apollo, never only the device's own. An expired refresh token shows an alert and every way to sign in.
+- PayPal's own pages only open in the system's sheet, never in a web view: PayPal forbids it. Card data stays in PayPal's fields.
 - Multi-factor sign-in is enforced in `requireAuth` ([server/src/auth.ts](server/src/auth.ts)) and only an authenticator
   app or a passkey counts, never an emailed code. New routes go behind it, unless someone without a second factor must reach them.
 - Record sign-ins, access changes, exports and erasures with [server/src/events.ts](server/src/events.ts). Events and logs

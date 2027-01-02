@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { Configuration, CountryCode, PlaidApi, PlaidEnvironments, Products } from 'plaid/legacy';
 import type { PlaidConfig } from '../config.js';
+import type { Environment } from '../db.js';
 
 /** The Plaid calls we use; tests substitute a fake. */
 export type Plaid = Pick<
@@ -10,6 +11,15 @@ export type Plaid = Pick<
   | 'transactionsGet' | 'transactionsRecurringGet' | 'transactionsRefresh'
   | 'institutionsSearch' | 'webhookVerificationKeyGet'
 >;
+
+/** A client for each configured environment. */
+export type Plaids = Partial<Record<Environment, Plaid>>;
+
+export function createPlaids(config: { plaid?: PlaidConfig; otherPlaid?: PlaidConfig }): Plaids {
+  const plaids: Plaids = {};
+  for (const c of [config.plaid, config.otherPlaid]) if (c) plaids[c.env] = createPlaid(c);
+  return plaids;
+}
 
 export function createPlaid(config: PlaidConfig): Plaid {
   return new PlaidApi(

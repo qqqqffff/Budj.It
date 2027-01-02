@@ -7,7 +7,7 @@
 import { parseArgs } from 'node:util';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
-import { createPlaid } from './plaid/client.js';
+import { createPlaids } from './plaid/client.js';
 import { replaceTokens, resealTokens } from './plaid/rotation.js';
 
 let before: Date | undefined;
@@ -40,7 +40,7 @@ const list = (what: string, ids: string[]) => {
 };
 let open = 0;
 if (before) {
-  const r = await replaceTokens(db, config.tokenKeys, createPlaid(config.plaid!), before, stop.signal);
+  const r = await replaceTokens(db, config.tokenKeys, createPlaids(config), before, stop.signal);
   console.log(`${r.replaced} token(s) replaced at Plaid`);
   open += list('being fetched right now; run this again', r.busy)
     + list('could not be replaced; run this again', r.failed)

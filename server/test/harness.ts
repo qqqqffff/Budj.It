@@ -13,7 +13,7 @@ import { Keyring } from '../src/crypto.js';
 import { assertRlsEnforced, createPool } from '../src/db.js';
 import { GrantRejected, type Keycloak, type Tokens } from '../src/keycloak.js';
 import type { Plaid } from '../src/plaid/client.js';
-import { Worker } from '../src/plaid/worker.js';
+import { type Banks, Worker } from '../src/plaid/worker.js';
 
 export const ADMIN_URL = process.env.TEST_DATABASE_URL;
 export const skip = !ADMIN_URL && 'TEST_DATABASE_URL not set';
@@ -29,14 +29,17 @@ export const MIGRATIONS = new URL('../db/migrations/', import.meta.url);
  * `apollo`: sign in through a fake Apollo SFS handoff instead of Budj.It's own form.
  * `mfa`: and refuse sign-ins without a second factor.
  * `bank: false`: run the app as if Plaid were not configured.
+ * `production`: Plaid's production environment, which admins can then switch to.
  */
-export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo?: boolean; mfa?: boolean; bank?: false } = {}) {
+export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo?: boolean; mfa?: boolean; bank?: false; production?: Plaid } = {}) {
   const admin = new pg.Client({ connectionString: ADMIN_URL });
   await admin.connect();
   const files = readdirSync(MIGRATIONS).sort();
   // Twice, because every deploy re-applies every file.
   for (const file of [...files, ...files]) await admin.query(readFileSync(new URL(file, MIGRATIONS), 'utf8'));
   await admin.query("ALTER ROLE budjit_api PASSWORD 'test'");
+  // What a test inserts by hand belongs to the sandbox, like what the app stores.
+  await admin.query("SET app.environment = 'sandbox'");
   await admin.query('TRUNCATE budgets, goals, connections, sessions, terms_acceptances, visits, security_events CASCADE');
 
   const appUrl = new URL(ADMIN_URL!);
@@ -85,6 +88,7 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     keycloak: { internalUrl: '', publicUrl: 'https://auth.test', realm: 'test', clientId: 'budjit', clientSecret: '' },
     audiences: ['budjit'], requiredRole: 'admin', mfaRequired: options.mfa ?? false, tokenKeys: new Keyring(tokenKey),
     plaid: { clientId: '', secret: '', env: 'sandbox', webhookUrl: `${ORIGIN}/hook`, liveRefresh: true },
+    environment: 'sandbox',
     accountDeletionCheck: false,
   };
   // Like Apollo: each code is redeemable once.
@@ -104,8 +108,15 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
       },
     };
   }
-  const worker = new Worker({ config, db, plaid });
-  const server = createApp({ config, db, keys, keycloak, handoff, bank: options.bank === false ? undefined : { plaid, worker } }).listen(0, '127.0.0.1');
+  if (options.production) config.otherPlaid = { ...config.plaid!, env: 'production', webhookUrl: `${ORIGIN}/production-hook` };
+  const sandbox = { config, db, plaid, environment: 'sandbox' as const };
+  const worker = new Worker(sandbox);
+  const banks: Banks = options.bank === false ? {} : { sandbox: { ...sandbox, worker } };
+  if (options.production) {
+    const deps = { config, db, plaid: options.production, environment: 'production' as const };
+    banks.production = { ...deps, worker: new Worker(deps) };
+  }
+  const server = createApp({ config, db, keys, keycloak, handoff, banks }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
 
@@ -128,10 +139,11 @@ export async function startHarness(plaid: Plaid = {} as Plaid, options: { apollo
     (await admin.query('SELECT event, user_id, connection_id, host(ip) AS ip FROM security_events ORDER BY id')).rows;
 
   return {
-    acceptTerms, events, live, admin, db, config, tokenKey, worker, url, sign, call, issued, codes,
+    acceptTerms, events, live, admin, db, config, tokenKey, worker, banks, url, sign, call, issued, codes,
     stop: async () => {
       server.close();
       await worker.stop();
+      await banks.production?.worker.stop();
       await db.end();
       await admin.end();
     },

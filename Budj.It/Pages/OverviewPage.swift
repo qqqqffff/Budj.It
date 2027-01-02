@@ -13,7 +13,8 @@ struct OverviewPage: View {
     var body: some View {
         NavigationStack(path: $path) {
             Page {
-                if model.isSandbox { SandboxBadge() }
+                EnvironmentBadge()
+                TestingBanner()
                 if let overview = model.overview {
                     if overview.connections.isEmpty {
                         Welcome(showBanks: showBanks)
@@ -32,6 +33,20 @@ struct OverviewPage: View {
             .navigationDestination(for: String.self) { AccountDetailPage(accountId: $0) }
         }
         .task { await model.followOverview() }
+    }
+}
+
+/// For accounts from the testing period, until someone subscribes.
+private struct TestingBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let until = model.viewer?.testing?.until {
+            Banner(tone: .warning) {
+                Text("Your account was made while Budj.It was being tested. Subscribe by \(Format.day(String(until.prefix(10)), .full)) to keep using it.")
+                Button { Task { await model.signOut() } } label: { Text("Sign in again to subscribe").fontWeight(.medium).underline() }
+            }
+        }
     }
 }
 

@@ -180,6 +180,30 @@ struct AccountTests {
         #expect(Handoff.returnAddress(in: nil, server: server) == nil)
     }
 
+    @Test(arguments: SocialProvider.allCases)
+    func sendsSocialSignInToTheProvider(provider: SocialProvider) {
+        let attempt = SocialSignIn(provider: provider)
+        let sent = Dictionary(uniqueKeysWithValues: URLComponents(url: attempt.url, resolvingAgainstBaseURL: false)?.queryItems?.map { ($0.name, $0.value ?? "") } ?? [])
+        #expect(attempt.url.scheme == "https" && attempt.url.host() == "auth.apollo-sfs.com")
+        #expect(sent["kc_idp_hint"] == provider.rawValue)
+        #expect(sent["redirect_uri"] == "apollosfs://oauthredirect")
+        #expect(sent["code_challenge_method"] == "S256" && sent["code_challenge"]?.count == 43)
+        #expect(!attempt.url.absoluteString.contains(attempt.verifier))
+        #expect(attempt.state != SocialSignIn(provider: provider).state)
+    }
+
+    /// Nobody may be signed in with an answer to someone else's request.
+    @Test func acceptsOnlyItsOwnSocialAnswer() throws {
+        let attempt = SocialSignIn(provider: .google)
+        func code(_ query: String) throws -> String {
+            try attempt.code(from: #require(URL(string: "apollosfs://oauthredirect?\(query)")))
+        }
+        #expect(try code("state=\(attempt.state)&code=abc") == "abc")
+        for bad in ["code=abc", "state=forged&code=abc", "state=\(attempt.state)", "state=\(attempt.state)&error=access_denied"] {
+            #expect(throws: APIError.self, "\(bad)") { try code(bad) }
+        }
+    }
+
     @Test func readsWhySignInWasRefused() {
         #expect(Handoff.refusal(in: "/login?error=premium") == .premium)
         #expect(Handoff.refusal(in: "/login?error=mfa") == .mfa)
@@ -221,6 +245,46 @@ struct AccountTests {
         #expect(form.confirmationProblem != nil)
     }
 
+    /// With Apple or Google, the username is all there is to fill in.
+    @Test(arguments: [
+        ("zoe.b+bank@example.com", "zoe.b"), ("zo@example.com", ""), ("x7k2m9@privaterelay.appleid.com", ""),
+    ])
+    func suggestsAUsername(email: String, expected: String) {
+        let name = Signup.Form.suggestedUsername(for: email)
+        #expect(name == expected)
+        #expect(Signup.Form(username: name).isUsernameValid == !expected.isEmpty)
+    }
+
+    /// Apollo decides what confirms a change; an older one doesn't say.
+    @Test(arguments: [
+        (#""has_password":true,"confirm_with":["code"]"#, [ConfirmMethod.code]),
+        (#""has_password":true,"confirm_with":["code","password"]"#, [.code, .password]),
+        (#""has_password":true,"confirm_with":["password","brand_new"]"#, [.password]),
+        (#""has_password":true"#, [.password]),
+        (#""has_password":false"#, [.code]),
+    ])
+    func confirmsTheWayApolloAsks(fields: String, expected: [ConfirmMethod]) throws {
+        let json = #"{"totp_added_at":null,"passkeys":[],"recovery_codes":0,\#(fields)}"#
+        #expect(try APIClient.decoder.decode(Factors.self, from: Data(json.utf8)).confirmMethods == expected)
+    }
+
+    @Test func countsDownToTheNextCode() {
+        let sent = Date(timeIntervalSince1970: 1_000)
+        let next = sent + CodeWait.interval
+        #expect(CodeWait.secondsLeft(until: next, at: sent) == 30)
+        #expect(CodeWait.secondsLeft(until: next, at: sent + 29.5) == 1)
+        #expect(CodeWait.secondsLeft(until: next, at: next) == nil)
+        #expect(CodeWait.secondsLeft(until: nil, at: sent) == nil)
+        #expect(CodeWait.progress(until: next, at: sent + 15) == 0.5)
+    }
+
+    /// With a passkey there is no password to fill in.
+    @Test func continuesWithAPasskeyWithoutAPassword() {
+        #expect(Signup.Form(username: "zoe", email: " zoe@example.com").isPasskeyReady)
+        #expect(!Signup.Form(username: "zoe", email: "zoe").isPasskeyReady)
+        #expect(!Signup.Form(username: "z", email: "zoe@example.com").isPasskeyReady)
+    }
+
     @Test func sendsTheSignupFormInTheServersWords() throws {
         let object = try JSONSerialization.jsonObject(with: APIClient.encoder.encode(Signup.Form())) as? [String: String]
         #expect(object.map { Set($0.keys) } == ["username", "email", "password", "password_confirmation", "plan"])
@@ -239,5 +303,147 @@ struct SandboxTests {
         #expect(try decode(#"{"apollo":true,"plaid_env":"sandbox"}"#) == .sandbox)
         #expect(try decode(#"{"apollo":true,"plaid_env":null}"#) == nil)
         #expect(try decode(#"{"apollo":true}"#) == nil)
+    }
+}
+
+struct CheckoutTests {
+    private func order(_ json: String) throws -> CheckoutOrder {
+        try APIClient.decoder.decode(CheckoutOrder.self, from: Data(json.utf8))
+    }
+
+    /// An Apollo SFS that ignores the wish for a test payment must never charge anyone.
+    @Test func refusesMoneyOfTheOtherKind() throws {
+        let old = try order(#"{"approve_url":"https://paypal.test/a"}"#)
+        #expect(throws: APIError.self) { try old.check(source: .paypal, isTest: true) }
+        try old.check(source: .paypal, isTest: false)
+        let test = try order(#"{"approve_url":"https://sandbox.paypal.test/a","environment":"sandbox"}"#)
+        #expect(throws: APIError.self) { try test.check(source: .paypal, isTest: false) }
+        try test.check(source: .paypal, isTest: true)
+    }
+
+    /// An older one knows only PayPal's page, whatever was asked for.
+    @Test func noticesAWayToPayThatIsMissing() throws {
+        let old = try order(#"{"approve_url":"https://paypal.test/a"}"#)
+        #expect(throws: APIError.self) { try old.check(source: .card, isTest: false) }
+        #expect(throws: APIError.self) { try old.check(source: .applePay, isTest: false) }
+        try order(#"{"order_id":"O","client_id":"C","environment":"live"}"#).check(source: .card, isTest: false)
+        try order(#"{"environment":"sandbox"}"#).check(source: .applePay, isTest: true)
+    }
+
+    @Test func readsASignup() throws {
+        let json = #"{"signup_token":"t","order_id":"O","client_id":"C","amount_cents":999,"currency":"USD","environment":"live","expires_at":"2027-01-01T00:00:00Z"}"#
+        let signup = try APIClient.decoder.decode(Signup.self, from: Data(json.utf8))
+        #expect(signup.signupToken == "t" && signup.order.orderId == "O" && signup.order.approveUrl == nil)
+    }
+
+    @Test func sendsTheFormAndThePaymentAsOne() throws {
+        let fields = CheckoutFields(source: .applePay, testing: true, acknowledged: true)
+        for body in [WithCheckout(form: Signup.Form(username: "zoe"), checkout: fields) as any Encodable, WithCheckout(form: ["username": "zoe", "plan": "annual"], checkout: fields)] {
+            let object = try #require(JSONSerialization.jsonObject(with: APIClient.encoder.encode(body)) as? [String: Any])
+            #expect(object["username"] as? String == "zoe")
+            #expect(object["source"] as? String == "apple_pay")
+            #expect(object["testing"] as? Bool == true && object["acknowledged"] as? Bool == true)
+        }
+    }
+
+    @Test func passesOnApplesTokenUnchanged() throws {
+        let data = Data(#"{"version":"EC_v1","data":"d","signature":"s","header":{"ephemeralPublicKey":"k","publicKeyHash":"h","transactionId":"t"}}"#.utf8)
+        let token = try ApplePayToken(paymentData: data, network: "Visa", displayName: "Visa 1")
+        let object = try #require(JSONSerialization.jsonObject(with: APIClient.encoder.encode(token)) as? [String: Any])
+        #expect(object["header"] as? [String: String] == ["ephemeralPublicKey": "k", "publicKeyHash": "h", "transactionId": "t"])
+        #expect(object["display_name"] as? String == "Visa 1")
+        #expect(throws: APIError.self) { try ApplePayToken(paymentData: Data(), network: "", displayName: "") }
+    }
+
+    @MainActor @Test func tellsApplePayThatItRepeats() throws {
+        let plan = try APIClient.decoder.decode(PremiumPlan.self, from: Data(#"{"plan":"annual","price_cents":9999}"#.utf8))
+        let request = ApplePaySheet.request(for: plan, currency: "USD")
+        #expect(request.recurringPaymentRequest?.regularBilling.intervalUnit == .year)
+        #expect(request.paymentSummaryItems.last?.amount == NSDecimalNumber(string: "99.99"))
+    }
+
+    /// What the server sends ends up inside a script.
+    @Test func keepsTheCardPageClosed() {
+        let html = CardPage.html(for: CardRequest(orderId: "\"</script><b>", clientId: "a&b\"</script>", currency: "USD", price: "$9.99", isTest: true))
+        #expect(!html.contains("</script><b>"))
+        #expect(html.contains("client-id=a%26b"))
+        #expect(html.contains("Pay $9.99 (test)"))
+        #expect(html.components(separatedBy: "</script>").count == 2)
+    }
+
+    @Test func toleratesANewStateOfTesting() throws {
+        let read = { (json: String) in try APIClient.decoder.decode(TestingStatus.self, from: Data(json.utf8)) }
+        #expect(try read(#"{"state":"grace","until":"2027-02-08T12:00:00Z","deletes_at":null,"open":false}"#).state == .grace)
+        #expect(try read(#"{"state":"brand_new"}"#).state == .none)
+    }
+
+    @Test func readsWhatAnAdminCanSwitchTo() throws {
+        let viewer = try APIClient.decoder.decode(Viewer.self, from: Data(#"""
+        {"username":"a","is_admin":true,"is_premium":true,"plaid_env":"production","environments":["sandbox","production"],"testing":null}
+        """#.utf8))
+        #expect(viewer.environments == [.sandbox, .production] && viewer.testing == nil)
+        let old = try APIClient.decoder.decode(Viewer.self, from: Data(#"{"username":"a","is_admin":false,"is_premium":false,"plaid_env":null}"#.utf8))
+        #expect(old.environments == nil)
+    }
+}
+
+@MainActor
+struct PayingTests {
+    private func flow(_ environment: PlaidEnvironment?) -> SignInModel {
+        SignInModel(apollo: ApolloSession(), plaidEnvironment: { environment }) { _ in }
+    }
+
+    /// Nothing can be paid before it is known whether the money is real.
+    @Test func asksForEverythingBeforePaying() async throws {
+        let flow = flow(.sandbox)
+        flow.plan = try APIClient.decoder.decode(PremiumPlan.self, from: Data(#"{"plan":"monthly","price_cents":999}"#.utf8))
+        flow.hasAgreed = true
+        #expect(!flow.canPay)
+        await flow.prepareCheckout()
+        #expect(flow.isTestCheckout == true && !flow.canPay)
+        flow.hasAcknowledgedTesting = true
+        #expect(flow.canPay)
+    }
+
+    @Test func needsNoAcknowledgementForRealPayments() async throws {
+        let flow = flow(nil)
+        flow.plan = try APIClient.decoder.decode(PremiumPlan.self, from: Data(#"{"plan":"monthly","price_cents":999}"#.utf8))
+        flow.hasAgreed = true
+        await flow.prepareCheckout()
+        #expect(flow.isTestCheckout == false && flow.canPay)
+    }
+}
+
+struct ResumingTests {
+    private func tokens(opened: Bool?, refreshFor seconds: TimeInterval?) -> ApolloSession.Tokens {
+        let claims = Data(#"{"preferred_username":"zoe","realm_access":{"roles":["premium"]}}"#.utf8).base64URL
+        return ApolloSession.Tokens(
+            accessToken: "x.\(claims).y", refreshToken: "r", expiresAt: .now, refreshExpiresAt: seconds.map { .now + $0 }, hasOpened: opened)
+    }
+
+    @Test func offersFaceIDOnlyForASessionThatOpenedBudjit() {
+        #expect(tokens(opened: true, refreshFor: 60).resumable() == .available(name: "zoe"))
+        #expect(tokens(opened: true, refreshFor: nil).resumable() == .available(name: "zoe"))
+        // Halfway through signing in or up.
+        #expect(tokens(opened: nil, refreshFor: 60).resumable() == .none)
+        #expect(tokens(opened: nil, refreshFor: -1).resumable() == .none)
+    }
+
+    @Test func noticesAnExpiredSession() {
+        #expect(tokens(opened: true, refreshFor: -1).resumable() == .expired)
+    }
+
+    /// What earlier versions of the app stored.
+    @Test func readsOlderTokens() throws {
+        let old = #"{"accessToken":"a","refreshToken":"r","expiresAt":0}"#
+        #expect(try JSONDecoder().decode(ApolloSession.Tokens.self, from: Data(old.utf8)).resumable() == .none)
+    }
+
+    @Test(arguments: [
+        (TestingStatus.State?.none, true, true), (.some(.none), true, true), (.testing, true, false), (.grace, true, true), (.expired, true, true),
+        (TestingStatus.State?.none, false, false), (.some(.none), false, false), (.grace, false, true), (.expired, false, false),
+    ])
+    func asksToSubscribeBeforeTheServerDoes(state: TestingStatus.State?, isTest: Bool, expected: Bool) {
+        #expect(SignInModel.offersSubscription(state, isTest: isTest) == expected)
     }
 }

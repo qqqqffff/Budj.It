@@ -29,10 +29,17 @@ extension View {
 private struct AppToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var isShowingProfile = false
+    /// iPhone Duo's bar at the side, which has no room for words next to a symbol.
+    @State private var isVertical = false
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content.toolbar {
+            if isAdmin, isVertical {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Admin", systemImage: "checkmark.shield.fill") { isShowingProfile = true }.tint(AdminBadge.color)
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu("Applications", systemImage: "square.grid.2x2") {
                     ForEach(PlatformApp.all) { app in
@@ -43,19 +50,74 @@ private struct AppToolbar: ViewModifier {
                         }
                     }
                 }
-                Menu("Account", systemImage: "person.crop.circle") {
+                Menu {
                     Section(title) {
                         Button("Profile and security", systemImage: "person.badge.shield.checkmark") { isShowingProfile = true }
                     }
                     Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") { Task { await model.signOut() } }
+                } label: {
+                    if isAdmin, !isVertical {
+                        HStack(spacing: 6) {
+                            Image(systemName: "person.crop.circle")
+                            AdminBadge()
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Account, admin")
+                    } else {
+                        Label("Account", systemImage: "person.crop.circle")
+                    }
                 }
             }
         }
+        .modifier(VerticalBarReader(isVertical: $isVertical))
         .sheet(isPresented: $isShowingProfile) { ProfilePage() }
     }
+
+    private var isAdmin: Bool { model.viewer?.isAdmin == true }
 
     private var title: String {
         guard let viewer = model.viewer else { return "Account" }
         return viewer.username + (viewer.isAdmin ? " · Admin" : viewer.isPremium ? " · Premium" : "")
     }
 }
+
+/// Apollo SFS's navbar badge, in its colors (web/src/components/Navbar.tsx).
+struct AdminBadge: View {
+    static let color = Color(hex: 0x7E22CE)
+
+    var body: some View {
+        Text("Admin")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(Self.color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color(hex: 0xF3E8FF), in: .capsule)
+            .fixedSize()
+    }
+}
+
+private struct VerticalBarReader: ViewModifier {
+    @Binding var isVertical: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) { content.modifier(EdgeReader(isVertical: $isVertical)) } else { content }
+    }
+
+    @available(iOS 27.1, *)
+    private struct EdgeReader: ViewModifier {
+        @Environment(\.toolbarVerticalEdge) private var edge
+        @Binding var isVertical: Bool
+
+        func body(content: Content) -> some View {
+            content.onChange(of: edge != nil, initial: true) { isVertical = $1 }
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Admin") {
+    let viewer = Viewer(username: "apollo", isAdmin: true, isPremium: true, plaidEnv: .sandbox, environments: [.sandbox, .production])
+    OverviewPage {}
+        .environment(AppModel(overview: .sample, viewer: viewer))
+}
+#endif

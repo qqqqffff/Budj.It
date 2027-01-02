@@ -7,8 +7,8 @@ import { ALICE, BOB, type Harness, skip, startHarness } from './harness.js';
 test('changing the terms needs a new version', () => {
   // Changed the wording? Set a new TERMS.version, then update both lines here.
   // Never keep the version: existing acceptances are for the old text.
-  assert.equal(TERMS.version, '2026-12-28');
-  assert.equal(TERMS_SHA256, '2ff757a03e6a013e4191689a7cb006af400068f96a715b9dbdd3bb62a77d1d81');
+  assert.equal(TERMS.version, '2027-01-01');
+  assert.equal(TERMS_SHA256, '19e44fef91c010dc48d6f3009adc860ccb1b80f6cefb2d43df7e28c88579c872');
 });
 
 describe('accepting the terms before linking a bank', { skip }, () => {

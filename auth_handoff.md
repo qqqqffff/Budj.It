@@ -87,6 +87,10 @@ Response fields:
   `premium`), with Keycloak's built-ins (`offline_access`, `uma_authorization`,
   `default-roles-*`) removed. Always an array, possibly empty. Roles are not refreshed afterwards:
   Budj.It must decide how often to re-check (e.g. on each fresh handoff).
+- `testing` — only for accounts let in by a test payment (patches/apollo-sfs-testing-checkout.patch): `{ "until": null }` while
+  testing goes on, and the end of the 7 days afterwards. It stands in for the `premium` role until then (`mayTest` in
+  `server/src/auth.ts`), and for no other role. While Budj.It itself uses the sandbox, nobody
+  needs the role or this, as there is nothing but test data.
 
 No cookie, no token and no `Set-Cookie` header is ever returned.
 

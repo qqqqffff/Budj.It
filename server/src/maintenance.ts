@@ -1,7 +1,7 @@
 import type { Keyring } from './crypto.js';
-import { withUser, type Db } from './db.js';
+import { type Environment, everywhere, withUser, type Db } from './db.js';
 import type { Directory } from './keycloak.js';
-import { describePlaidError, type Plaid } from './plaid/client.js';
+import { describePlaidError, type Plaids } from './plaid/client.js';
 import { warnUnreadableTokens } from './plaid/rotation.js';
 import { removeConnection } from './routes/connections.js';
 import { purgeUser } from './routes/me.js';
@@ -9,8 +9,8 @@ import { purgeUser } from './routes/me.js';
 export interface MaintenanceDeps {
   db: Db;
   tokenKeys: Keyring;
-  /** Undefined when Plaid is not configured: linked banks are then kept, as access could not be ended. */
-  plaid: Plaid | undefined;
+  /** Real banks of an environment that is missing here are kept, as access to them could not be ended. */
+  plaids: Plaids;
 }
 
 /** Erases what is past its time. None of this fetches anything from a bank. */
@@ -61,19 +61,19 @@ async function attempt(what: string, step: () => Promise<unknown>): Promise<void
 }
 
 /** Applies the one-year limits, and the 30 days after permission was withdrawn. */
-export async function dailyCleanup({ db, tokenKeys, plaid }: MaintenanceDeps): Promise<void> {
+export async function dailyCleanup({ db, tokenKeys, plaids }: MaintenanceDeps): Promise<void> {
   await attempt('deleting old records', () => db.query('SELECT delete_expired_records()'));
   await attempt('deleting old security events', () => db.query('SELECT delete_old_security_events()'));
 
   await attempt('erasing withdrawn connections', async () => {
-    if (!plaid) return;
     const { rows } = await db.query('SELECT id, user_id FROM expired_revocations()');
     for (const { id, user_id } of rows) {
       await attempt(`erasing withdrawn connection ${id}`, async () => {
         // Asked again, as the user may have reconnected since the list was made.
-        const { rowCount } = await withUser(db, user_id, (c) => c.query(
-          "SELECT 1 FROM connections WHERE id = $1 AND status = 'revoked'", [id]));
-        if (rowCount) await removeConnection({ db, plaid, tokenKeys }, user_id, id);
+        const { rows: [found] } = await withUser(db, everywhere(user_id), (c) => c.query<{ environment: Environment }>(
+          "SELECT environment FROM connections WHERE id = $1 AND status = 'revoked'", [id]));
+        const plaid = found && plaids[found.environment];
+        if (plaid) await removeConnection({ db, plaid, tokenKeys, environment: found.environment }, user_id, id);
       });
     }
   });
@@ -84,7 +84,7 @@ export async function dailyCleanup({ db, tokenKeys, plaid }: MaintenanceDeps): P
     for (const { user_id } of rows) {
       await attempt(`erasing inactive user ${user_id}`, async () => {
         const { rows: still } = await db.query('SELECT 1 FROM inactive_users() WHERE user_id = $1', [user_id]);
-        if (still[0]) await purgeUser(db, tokenKeys, plaid, user_id, { event: 'inactive_erased' });
+        if (still[0]) await purgeUser(db, tokenKeys, plaids, user_id, { event: 'inactive_erased' });
       });
     }
   });
@@ -107,7 +107,7 @@ const reported = new Set<string>();
  * Keycloak that once found someone can report them gone: one that was rebuilt or
  * restored gives everybody new IDs, and would otherwise erase all from before.
  */
-export async function checkDeletedAccounts({ db, tokenKeys, plaid }: MaintenanceDeps, directory: Directory): Promise<void> {
+export async function checkDeletedAccounts({ db, tokenKeys, plaids }: MaintenanceDeps, directory: Directory): Promise<void> {
   await db.query('SELECT register_users()');
   const { rows: users } = await db.query('SELECT user_id, missing_since, seen_by FROM known_users()');
   if (users.length === 0) return;
@@ -149,7 +149,7 @@ export async function checkDeletedAccounts({ db, tokenKeys, plaid }: Maintenance
         return rows[0]?.confirmed === true;
       });
       // If Plaid cannot be reached this throws and keeps the rows; the next pass tries again.
-      if (confirmed) await purgeUser(db, tokenKeys, plaid, user_id, { event: 'account_deleted' });
+      if (confirmed) await purgeUser(db, tokenKeys, plaids, user_id, { event: 'account_deleted' });
     });
   }
 }

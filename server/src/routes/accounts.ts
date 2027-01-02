@@ -6,15 +6,16 @@ import { HttpError, notFound } from '../errors.js';
 import { monthlyInterest, payoff } from '../money/payoff.js';
 import { perUser } from '../limits.js';
 import { ACCOUNT_COOLDOWN, answered, lockConnection, REFRESHING, reserveRefresh, takeLease } from '../plaid/manual.js';
-import { loadOlder, oldestAllowed, refreshConnection, type RefreshDeps, TRANSACTION_TYPES, utcToday } from '../plaid/refresh.js';
+import { loadOlder, oldestAllowed, refreshConnection, TRANSACTION_TYPES, utcToday } from '../plaid/refresh.js';
+import type { Banks } from '../plaid/worker.js';
 import { cents, date, id, today } from '../validation.js';
 import { ACCOUNT_COLUMNS, OWED, upcoming } from './overview.js';
 
-export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router {
+export function accountRoutes(db: Db, banks: Banks): Router {
   const router = Router();
 
   router.get('/', async (req, res) => {
-    const { rows } = await withUser(db, req.userId, (c) =>
+    const { rows } = await withUser(db, req.scope, (c) =>
       c.query(
         `SELECT ${ACCOUNT_COLUMNS} FROM accounts a JOIN connections c ON c.id = a.connection_id
           WHERE NOT a.closed ORDER BY c.institution_name, c.id, a.name`,
@@ -26,14 +27,14 @@ export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router 
   router.get('/:id', async (req, res) => {
     const accountId = id.parse(req.params.id);
     const day = today(req);
-    res.json(await withUser(db, req.userId, (c) => detail(c, accountId, day)));
+    res.json(await withUser(db, req.scope, (c) => detail(c, accountId, day)));
   });
 
   /** What a different monthly payment does to a loan or card. */
   router.get('/:id/payoff', async (req, res) => {
     const accountId = id.parse(req.params.id);
     const asked = z.object({ payment_cents: z.coerce.number().pipe(cents.min(1)) }).parse(req.query);
-    const row = await withUser(db, req.userId, async (c) => (await c.query(
+    const row = await withUser(db, req.scope, async (c) => (await c.query(
       `SELECT a.current_cents, l.interest_rate::float8 AS rate, l.next_payment_cents
          FROM accounts a JOIN liabilities l ON l.account_id = a.id WHERE a.id = $1`,
       [accountId],
@@ -51,29 +52,31 @@ export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router 
   });
 
   router.post('/:id/refresh', async (req, res) => {
+    const refresh = banks[req.scope.environment];
     if (!refresh) throw new HttpError(503, 'bank linking is not configured');
     const accountId = id.parse(req.params.id);
-    const account = await withUser(db, req.userId, async (c) => {
+    const account = await withUser(db, req.scope, async (c) => {
       const found = await findOpen(c, accountId);
       await reserveRefresh(c, res, found.connection_id, accountId);
       return found;
     });
     await answered(refreshConnection(refresh, req.userId, account.connection_id, { manual: true, onlyPlaidId: account.plaid_account_id }));
-    res.json(await withUser(db, req.userId, (c) => detail(c, accountId, today(req))));
+    res.json(await withUser(db, req.scope, (c) => detail(c, accountId, today(req))));
   });
 
   /** Everything stored from `from` on, or all of it. */
   router.get('/:id/transactions', async (req, res) => {
     const accountId = id.parse(req.params.id);
     const { from } = z.object({ from: date.optional() }).parse(req.query);
-    res.json(await withUser(db, req.userId, (c) => stored(c, accountId, refresh !== undefined, from)));
+    res.json(await withUser(db, req.scope, (c) => stored(c, accountId, banks[req.scope.environment] !== undefined, from)));
   });
 
   /** "Load older": 90 more days for this account, then everything stored. */
   router.post('/:id/history', perUser(40, 3_600_000), async (req, res) => {
+    const refresh = banks[req.scope.environment];
     if (!refresh) throw new HttpError(503, 'bank linking is not configured');
     const accountId = id.parse(req.params.id);
-    const account = await withUser(db, req.userId, async (c) => {
+    const account = await withUser(db, req.scope, async (c) => {
       const { connection_id } = await findOpen(c, accountId);
       await lockConnection(c, connection_id);
       const found = await findOpen(c, accountId); // again, now that nothing can change it
@@ -85,7 +88,7 @@ export function accountRoutes(db: Db, refresh: RefreshDeps | undefined): Router 
       return { ...found, transactions_from: found.transactions_from };
     });
     if (account) await answered(loadOlder(refresh, req.userId, account));
-    res.json(await withUser(db, req.userId, (c) => stored(c, accountId, true)));
+    res.json(await withUser(db, req.scope, (c) => stored(c, accountId, true)));
   });
 
   return router;

@@ -63,7 +63,7 @@ describe('sign-in through Apollo SFS', { skip }, () => {
     const cookie = session.split(';')[0]!;
     const me = await (await get('/auth/me', cookie)).json();
     assert.deepEqual(me, { username: 'alice', is_admin: true, is_premium: true, bank_linking: true, plaid_env: 'sandbox',
-      mfa: { state: 'off', setup_url: SETUP_URL } });
+      environments: [], testing: null, mfa: { state: 'off', setup_url: SETUP_URL } });
     // The same code again, even with a fresh flow, is refused.
     const again = await start();
     assert.equal((await backWith(again.back, 'code-1', again.flow)).headers.get('location'), '/login?error=handoff');

@@ -84,7 +84,7 @@ describe('budgets and goals', { skip }, () => {
     const client = await h.db.connect();
     try {
       await client.query('BEGIN');
-      await client.query("SELECT set_config('app.current_user_id', $1, true)", [BOB]);
+      await client.query("SELECT set_config('app.current_user_id', $1, true), set_config('app.environment', 'sandbox', true)", [BOB]);
       await assert.rejects(
         client.query(
           `INSERT INTO goal_contributions (goal_id, user_id, amount_cents, occurred_on)

@@ -295,6 +295,20 @@ struct SandboxBadge: View {
     }
 }
 
+/// Which environment the data on a page is from. Says nothing in production, except to
+/// admins who can switch.
+struct EnvironmentBadge: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.isSandbox {
+            SandboxBadge()
+        } else if model.viewer?.environments?.isEmpty == false {
+            Badge(text: "Production", icon: "building.columns")
+        }
+    }
+}
+
 /// Placeholder blocks shaped like the page they stand in for.
 struct PageSkeleton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

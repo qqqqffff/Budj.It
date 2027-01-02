@@ -46,7 +46,7 @@ enum Format {
         now.formatted(Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day())
     }
 
-    enum DayStyle { case short, long, weekday, monthYear }
+    enum DayStyle { case short, long, full, weekday, monthYear }
 
     /// 'YYYY-MM-DD' without shifting it through a time zone.
     static func day(_ day: String, _ style: DayStyle = .short) -> String {
@@ -55,6 +55,7 @@ enum Format {
         switch style {
         case .short: return date.formatted(base.month(.abbreviated).day())
         case .long: return date.formatted(base.month(.wide).day())
+        case .full: return date.formatted(base.month(.wide).day().year())
         case .weekday: return date.formatted(base.weekday(.abbreviated))
         case .monthYear: return date.formatted(base.month(.abbreviated).year())
         }

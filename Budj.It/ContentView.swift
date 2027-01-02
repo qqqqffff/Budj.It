@@ -23,6 +23,7 @@ struct ContentView: View {
                 LockScreen()
             } else {
                 MainTabs()
+                    .id(model.environmentChanges)
                     .onAppear { hasOpened = true }
                     .accessibilityHidden(lock.isLocked)
                     .overlay {

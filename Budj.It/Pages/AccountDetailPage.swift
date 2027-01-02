@@ -15,6 +15,7 @@ struct AccountDetailPage: View {
 
     var body: some View {
         Page {
+            EnvironmentBadge()
             if let detail {
                 if let error { ErrorNote(error: error) { await load() } }
                 content(detail)

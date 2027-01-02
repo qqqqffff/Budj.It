@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { Keyring } from './crypto.js';
+import type { Environment } from './db.js';
 
 export interface PlaidConfig {
   clientId: string;
   secret: string;
-  env: 'sandbox' | 'production';
+  env: Environment;
   webhookUrl?: string;
   redirectUri?: string;
   /** Manual refreshes ask the bank for live data (billed per call by Plaid). */
@@ -46,6 +47,10 @@ export interface Config {
   tokenKeys: Keyring;
   /** Undefined disables bank linking; everything else keeps working. */
   plaid?: PlaidConfig;
+  /** The environment admins can switch their own session to. Undefined turns that off. */
+  otherPlaid?: PlaidConfig;
+  /** Plaid's environment for everyone who has not switched. Also set without Plaid, as budgets belong to one too. */
+  environment: Environment;
   /**
    * Undefined in development: Budj.It then shows its own sign-in form. When set,
    * Apollo's login page is the only way in for the website.
@@ -63,7 +68,9 @@ export interface Config {
 }
 
 /** Each of these can also be given as NAME_FILE, the path of a file holding the value. */
-const SECRETS = ['DATABASE_URL', 'KEYCLOAK_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY', 'TOKEN_ENCRYPTION_OLD_KEYS', 'PLAID_SECRET', 'HANDOFF_SECRET'];
+const SECRETS = ['DATABASE_URL', 'KEYCLOAK_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY', 'TOKEN_ENCRYPTION_OLD_KEYS', 'PLAID_SECRET', 'PLAID_OTHER_SECRET', 'HANDOFF_SECRET'];
+/** Empty is a normal state for these, so the deploy can always mount their file. */
+const MAY_BE_EMPTY = ['TOKEN_ENCRYPTION_OLD_KEYS', 'PLAID_OTHER_SECRET'];
 
 export function loadConfig(processEnv: NodeJS.ProcessEnv = process.env): Config {
   const env = withSecretFiles(processEnv);
@@ -101,7 +108,7 @@ export function loadConfig(processEnv: NodeJS.ProcessEnv = process.env): Config 
     audiences: (env.BEARER_AUDIENCES || clientId).split(',').map((s) => s.trim()).filter(Boolean),
     requiredRole: env.REQUIRED_ROLE ?? 'admin',
     tokenKeys: loadKeys(required('TOKEN_ENCRYPTION_KEY'), env.TOKEN_ENCRYPTION_OLD_KEYS),
-    plaid: loadPlaid(env, publicUrl),
+    ...loadPlaid(env, publicUrl),
     handoff,
     mfaRequired,
     accountDeletionCheck: flag(env, 'ACCOUNT_DELETION_CHECK', false),
@@ -133,8 +140,7 @@ function withSecretFiles(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     } catch (err) {
       throw new Error(`cannot read ${name}_FILE: ${(err as NodeJS.ErrnoException).code}`);
     }
-    // No old keys is the normal state, so the deploy can always mount this file.
-    if (!value && name !== 'TOKEN_ENCRYPTION_OLD_KEYS') throw new Error(`${name}_FILE is empty`);
+    if (!value && !MAY_BE_EMPTY.includes(name)) throw new Error(`${name}_FILE is empty`);
     out[name] = value;
   }
   return out;
@@ -168,20 +174,26 @@ function loadHandoff(env: NodeJS.ProcessEnv): HandoffConfig | undefined {
   };
 }
 
-function loadPlaid(env: NodeJS.ProcessEnv, publicUrl: string): PlaidConfig | undefined {
-  if (!env.PLAID_CLIENT_ID || !env.PLAID_SECRET) return undefined;
+function loadPlaid(env: NodeJS.ProcessEnv, publicUrl: string): Pick<Config, 'plaid' | 'otherPlaid' | 'environment'> {
   const plaidEnv = env.PLAID_ENV || 'sandbox';
   if (plaidEnv !== 'sandbox' && plaidEnv !== 'production') {
     throw new Error('PLAID_ENV must be sandbox or production');
   }
   // Plaid can only reach, and only redirects to, a public HTTPS origin.
   const https = publicUrl.startsWith('https://');
-  return {
+  const plaid = (secret: string | undefined, of: Environment): PlaidConfig | undefined => (env.PLAID_CLIENT_ID && secret ? {
     clientId: env.PLAID_CLIENT_ID,
-    secret: env.PLAID_SECRET,
-    env: plaidEnv,
-    webhookUrl: https ? `${publicUrl}/api/v1/webhooks/plaid` : undefined,
+    secret,
+    env: of,
+    // A query, as nginx opens exactly this path to Plaid.
+    webhookUrl: https ? `${publicUrl}/api/v1/webhooks/plaid?environment=${of}` : undefined,
     redirectUri: https ? `${publicUrl}/plaid-oauth` : undefined,
     liveRefresh: env.PLAID_LIVE_REFRESH !== 'false',
+  } : undefined);
+  const main = plaid(env.PLAID_SECRET, plaidEnv);
+  return {
+    environment: plaidEnv,
+    plaid: main,
+    otherPlaid: main && plaid(env.PLAID_OTHER_SECRET, plaidEnv === 'sandbox' ? 'production' : 'sandbox'),
   };
 }
